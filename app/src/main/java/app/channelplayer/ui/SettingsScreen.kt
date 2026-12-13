@@ -208,8 +208,24 @@ private fun ApiKeysSection(vm: MainViewModel) {
 private fun UpdatesSection(vm: MainViewModel) {
     val state by vm.updateState.collectAsStateWithLifecycle()
     var showIds by remember { mutableStateOf(false) }
+    // Developer tools stay hidden until the version line is tapped 7 times.
+    var devTaps by remember { mutableStateOf(0) }
+    var devMode by remember { mutableStateOf(vm.prefs.developerMode) }
     Text("Updates", style = MaterialTheme.typography.titleMedium)
-    Text("Version 0.1.${vm.currentBuild} (build ${vm.currentBuild})", style = MaterialTheme.typography.bodyMedium)
+    Text(
+        "Version 0.1.${vm.currentBuild} (build ${vm.currentBuild})",
+        style = MaterialTheme.typography.bodyMedium,
+        modifier = Modifier.clickable(
+            interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+            indication = null,
+        ) {
+            if (!devMode && ++devTaps >= 7) {
+                devMode = true
+                vm.prefs.developerMode = true
+                vm.toast.value = "Developer tools turned on"
+            }
+        },
+    )
     Text(
         when (val s = state) {
             is app.channelplayer.data.UpdateState.Checking -> "Checking…"
@@ -228,7 +244,12 @@ private fun UpdatesSection(vm: MainViewModel) {
             Button(onClick = { vm.installUpdate(a.update) }) { Text("Update") }
         }
     }
-    TextButton(onClick = { showIds = true; vm.loadChats() }) { Text("Show chat IDs (for setting up the updates channel)") }
+    if (devMode) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { showIds = true; vm.loadChats() }) { Text("Show chat IDs") }
+            TextButton(onClick = { devMode = false; vm.prefs.developerMode = false }) { Text("Hide developer tools") }
+        }
+    }
     if (showIds) {
         val chats by vm.chats.collectAsStateWithLifecycle()
         AlertDialog(

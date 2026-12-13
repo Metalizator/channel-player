@@ -55,5 +55,9 @@ class Prefs(context: Context) {
         get() = sp.getString("video_leave_mode", "pip") ?: "pip"
         set(value) = sp.edit().putString("video_leave_mode", value).apply()
 
+    var developerMode: Boolean
+        get() = sp.getBoolean("developer_mode", false)
+        set(value) = sp.edit().putBoolean("developer_mode", value).apply()
+
     fun clear() = sp.edit().clear().commit()
 }
