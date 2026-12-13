@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.channelplayer.data.VideoRow
+import app.channelplayer.data.SaveTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.NumberFormat
@@ -67,6 +68,45 @@ fun VideosScreen(vm: MainViewModel) {
     val channels by vm.channels.collectAsStateWithLifecycle()
     val filter by vm.channelFilter.collectAsStateWithLifecycle()
 
+    val counts by vm.videoCounts.collectAsStateWithLifecycle()
+    val fmt = NumberFormat.getInstance()
+    val selected = channels.firstOrNull { it.chatId == filter }
+    val countText = when {
+        query.isNotBlank() -> "${fmt.format(videos.size)} results" + (selected?.let { " in ${it.title}" } ?: "")
+        selected != null -> "${fmt.format(videos.size)} videos in ${selected.title}"
+        else -> "${fmt.format(videos.size)} videos"
+    }
+    Column(Modifier.fillMaxSize()) {
+        // Fixed header: search stays visible while the grid scrolls.
+        Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text("Videos", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            OutlinedTextField(
+                value = query,
+                onValueChange = { vm.videoQuery.value = it },
+                placeholder = { Text("Search videos") },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton(onClick = { vm.videoQuery.value = "" }) { Icon(Icons.Default.Close, "Clear") }
+                },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (channels.size > 1) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { FilterChip(filter == 0L, { vm.channelFilter.value = 0 }, { Text("All · ${fmt.format(counts.values.sum())}") }) }
+                    items(channels, key = { it.chatId }) { ch ->
+                        FilterChip(
+                            filter == ch.chatId,
+                            { vm.channelFilter.value = ch.chatId },
+                            { Text("${ch.title} · ${fmt.format(counts[ch.chatId] ?: 0)}", maxLines = 1) },
+                        )
+                    }
+                }
+            }
+        }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = 160.dp),
         contentPadding = PaddingValues(12.dp),
@@ -74,35 +114,6 @@ fun VideosScreen(vm: MainViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize(),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Videos", style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    "${NumberFormat.getInstance().format(videos.size)} videos",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { vm.videoQuery.value = it },
-                    placeholder = { Text("Search videos") },
-                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                    trailingIcon = {
-                        if (query.isNotEmpty()) IconButton(onClick = { vm.videoQuery.value = "" }) { Icon(Icons.Default.Close, "Clear") }
-                    },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (channels.size > 1) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item { FilterChip(filter == 0L, { vm.channelFilter.value = 0 }, { Text("All") }) }
-                        items(channels, key = { it.chatId }) { ch ->
-                            FilterChip(filter == ch.chatId, { vm.channelFilter.value = ch.chatId }, { Text(ch.title, maxLines = 1) })
-                        }
-                    }
-                }
-            }
-        }
         if (resume.isNotEmpty() && query.isBlank()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Column {
@@ -125,6 +136,7 @@ fun VideosScreen(vm: MainViewModel) {
         }
         items(videos, key = { it.key }) { v -> VideoCard(vm, v, Modifier) }
         item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(72.dp)) }
+    }
     }
 }
 
@@ -183,6 +195,8 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, modifier: Modifier) {
             DropdownMenuItem(text = { Text("Play") }, onClick = { menu = false; vm.openVideo(context, v) })
             DropdownMenuItem(text = { Text("Play sound only (like a song)") }, onClick = { menu = false; vm.playVideoAudioOnly(v) })
             DropdownMenuItem(text = { Text("Preload (download now)") }, onClick = { menu = false; vm.preloadVideo(v) })
+            DropdownMenuItem(text = { Text("Save to Gallery") }, onClick = { menu = false; vm.saveVideo(v, SaveTarget.Gallery) })
+            DropdownMenuItem(text = { Text("Save to Downloads") }, onClick = { menu = false; vm.saveVideo(v, SaveTarget.Downloads) })
         }
     }
 }

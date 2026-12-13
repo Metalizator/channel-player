@@ -7,6 +7,7 @@ import app.channelplayer.container
 import app.channelplayer.data.AuthState
 import app.channelplayer.data.ChatSummary
 import app.channelplayer.data.TrackRow
+import app.channelplayer.data.SaveTarget
 import app.channelplayer.data.VideoRow
 import app.channelplayer.data.UpdateState
 import app.channelplayer.data.AvailableUpdate
@@ -16,6 +17,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -48,6 +50,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val videos: StateFlow<List<VideoRow>> = combine(videoQuery.debounce(150), channelFilter) { q, ch -> q to ch }
         .flatMapLatest { (q, ch) -> c.db.videos().search(q.trim().lowercase(), ch) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val videoCounts: StateFlow<Map<Long, Int>> = c.db.videos().countsByChat()
+        .map { list -> list.associate { it.chatId to it.count } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val continueWatching = c.db.videos().continueWatching()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -61,6 +66,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         player.playVideo(v, audioOnly = true)
         toast.value = "Playing the sound of ${v.displayTitle}"
     }
+
+    /** Saves a copy to shared storage. For Music, a file name like "Artist - Title.mp3" is used. */
+    fun save(chatId: Long, messageId: Long, target: SaveTarget, name: String) = viewModelScope.launch {
+        toast.value = "Saving to ${target.label}…"
+        try {
+            val folder = c.saver.save(chatId, messageId, target, name)
+            toast.value = "Saved to $folder"
+        } catch (e: Exception) {
+            toast.value = "Couldn't save: ${e.message}"
+        }
+    }
+
+    fun saveTrack(t: TrackRow) {
+        val ext = t.fileName.substringAfterLast('.', "mp3")
+        val name = if (t.title.isNotBlank()) listOf(t.artist, t.title).filter { it.isNotBlank() }.joinToString(" - ") + ".$ext"
+        else t.fileName
+        save(t.chatId, t.messageId, SaveTarget.Music, name)
+    }
+
+    fun saveVideo(v: VideoRow, target: SaveTarget) {
+        val name = v.fileName.ifBlank { v.displayTitle + ".mp4" }
+        save(v.chatId, v.messageId, target, if (name.contains('.')) name else "$name.mp4")
+    }
+
+    val needsStoragePermission get() = c.saver.needsLegacyPermission
 
     fun preloadVideo(v: VideoRow) {
         c.preloader.preload(listOf(v.key))

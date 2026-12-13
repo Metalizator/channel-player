@@ -154,6 +154,8 @@ data class VideoRow(
     val progress: Float get() = if (durationSec > 0) (positionMs / 1000f / durationSec).coerceIn(0f, 1f) else 0f
 }
 
+data class ChatCount(val chatId: Long, val count: Int)
+
 @Dao
 interface VideoDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
@@ -189,6 +191,9 @@ interface VideoDao {
 
     @Query("UPDATE videos SET positionMs = :positionMs, lastWatched = :now WHERE chatId = :chatId AND messageId = :messageId")
     suspend fun savePosition(chatId: Long, messageId: Long, positionMs: Long, now: Long = System.currentTimeMillis())
+
+    @Query("SELECT chatId, COUNT(*) AS count FROM videos GROUP BY chatId")
+    fun countsByChat(): Flow<List<ChatCount>>
 
     @Query("SELECT COUNT(*) FROM videos WHERE chatId = :chatId")
     suspend fun countFor(chatId: Long): Int

@@ -140,6 +140,14 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
             Box {
                 IconButton(onClick = { preloadMenu = true }) { Icon(Icons.Default.Download, "Preload") }
                 DropdownMenu(preloadMenu, { preloadMenu = false }) {
+                    now.mediaId?.let { id ->
+                        DropdownMenuItem(text = { Text("Save this track to Music") }, onClick = {
+                            preloadMenu = false
+                            val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(id)
+                            val name = listOf(now.artist, now.title).filter { it.isNotBlank() && it != "Unknown artist" }.joinToString(" - ")
+                            vm.save(chatId, messageId, app.channelplayer.data.SaveTarget.Music, name)
+                        })
+                    }
                     for (n in listOf(5, 10, 25, 50)) {
                         DropdownMenuItem(text = { Text("Preload next $n tracks") }, onClick = {
                             preloadMenu = false

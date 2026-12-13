@@ -35,6 +35,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= 33) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else if (Build.VERSION.SDK_INT < 29) {
+            // Needed on old Android versions to save songs and videos to the phone.
+            notificationPermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
         setContent {
             ChannelPlayerTheme {

@@ -130,42 +130,49 @@ private fun LibraryScreen(vm: MainViewModel, onGoToChannels: () -> Unit) {
     val total by vm.trackCount.collectAsStateWithLifecycle()
     val now by vm.player.state.collectAsStateWithLifecycle()
 
-    Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize()) {
-            item {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Library", style = MaterialTheme.typography.headlineMedium)
-                    Text(
-                        "${NumberFormat.getInstance().format(total)} tracks",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { vm.query.value = it },
-                        placeholder = { Text("Search title, artist or file name") },
-                        leadingIcon = { Icon(Icons.Default.Search, null) },
-                        trailingIcon = {
-                            if (query.isNotEmpty()) IconButton(onClick = { vm.query.value = "" }) { Icon(Icons.Default.Close, "Clear") }
-                        },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+    val fmt = NumberFormat.getInstance()
+    val selected = channels.firstOrNull { it.chatId == filter }
+    val countText = when {
+        query.isNotBlank() -> "${fmt.format(tracks.size)} results" + (selected?.let { " in ${it.title}" } ?: "")
+        selected != null -> "${fmt.format(tracks.size)} tracks in ${selected.title}"
+        else -> "${fmt.format(total)} tracks in ${channels.size} channels"
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        // The header stays in place while the list scrolls, so search is always at hand.
+        Surface(tonalElevation = 0.dp) {
+            Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("Library", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                    Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-            if (channels.size > 1) {
-                item {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    ) {
-                        item { FilterChip(filter == 0L, { vm.channelFilter.value = 0 }, { Text("All") }) }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { vm.query.value = it },
+                    placeholder = { Text("Search title, artist or file name") },
+                    leadingIcon = { Icon(Icons.Default.Search, null) },
+                    trailingIcon = {
+                        if (query.isNotEmpty()) IconButton(onClick = { vm.query.value = "" }) { Icon(Icons.Default.Close, "Clear") }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (channels.size > 1) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item { FilterChip(filter == 0L, { vm.channelFilter.value = 0 }, { Text("All · ${fmt.format(total)}") }) }
                         items(channels, key = { it.chatId }) { ch ->
-                            FilterChip(filter == ch.chatId, { vm.channelFilter.value = ch.chatId }, { Text(ch.title, maxLines = 1) })
+                            FilterChip(
+                                filter == ch.chatId,
+                                { vm.channelFilter.value = ch.chatId },
+                                { Text("${ch.title} · ${fmt.format(ch.trackCount)}", maxLines = 1) },
+                            )
                         }
                     }
                 }
             }
+        }
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize()) {
             items(channels.filter { !it.scanComplete }, key = { "scan" + it.chatId }) { ScanProgress(it) }
 
             if (channels.isEmpty()) {
@@ -191,6 +198,7 @@ private fun LibraryScreen(vm: MainViewModel, onGoToChannels: () -> Unit) {
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
             )
         }
+    }
     }
 }
 
@@ -257,6 +265,7 @@ fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> U
             DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; vm.player.playNext(t); vm.toast.value = "Plays next" })
             DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menu = false; vm.player.addToQueue(t); vm.toast.value = "Added to queue" })
             DropdownMenuItem(text = { Text("Preload (download now)") }, onClick = { menu = false; vm.preload(t) })
+            DropdownMenuItem(text = { Text("Save to Music") }, onClick = { menu = false; vm.saveTrack(t) })
         }
     }
 }
