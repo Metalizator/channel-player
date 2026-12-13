@@ -50,5 +50,10 @@ class Prefs(context: Context) {
         _preloadCount.value = value
     }
 
+    /** What happens when you leave a playing video: "pip", "audio" or "pause". */
+    var videoLeaveMode: String
+        get() = sp.getString("video_leave_mode", "pip") ?: "pip"
+        set(value) = sp.edit().putString("video_leave_mode", value).apply()
+
     fun clear() = sp.edit().clear().commit()
 }

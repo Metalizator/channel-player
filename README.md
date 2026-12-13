@@ -1,16 +1,16 @@
-# TG Music Player
+# TG Media Player
 
 An Android music player for the audio files posted in your own Telegram channels.
 
 Telegram's built-in shuffle only picks from the posts it has loaded, which are the newest ones.
-TG Music Player reads each channel's **entire history once**, from the very first post to the newest,
+TG Media Player reads each channel's **entire history once**, from the very first post to the newest,
 and saves every track in a local database. Shuffle then really draws from everything. New posts
 are added automatically.
 
 ## Get the app
 
 Every change pushed to `main` is built by GitHub Actions. Download the newest APK from
-**Releases → Latest build → `TGMusicPlayer.apk`** and open it on your phone
+**Releases → Latest build → `TGMediaPlayer.apk`** and open it on your phone
 (allow "install unknown apps" for your browser or file manager when asked).
 All builds are signed with the same key, so a new APK installs over the old one and keeps your data.
 

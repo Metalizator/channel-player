@@ -42,7 +42,7 @@ class Preloader(private val telegram: Telegram, private val scope: CoroutineScop
                 val already = mutex.withLock { key in finished }
                 if (already) continue
                 try {
-                    val (chatId, messageId) = key.split(':').let { it[0].toLong() to it[1].toLong() }
+                    val (chatId, messageId) = parseMediaKey(key)
                     val file = telegram.audioFile(chatId, messageId)
                     if (!file.local.isDownloadingCompleted) {
                         // synchronous = true waits until the file is fully downloaded.

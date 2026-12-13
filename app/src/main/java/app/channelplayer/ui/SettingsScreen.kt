@@ -81,6 +81,21 @@ fun SettingsScreen(vm: MainViewModel) {
         }
 
         HorizontalDivider()
+        Text("Videos", style = MaterialTheme.typography.titleMedium)
+        Text("When you leave the app while a video plays:", style = MaterialTheme.typography.bodyMedium)
+        var leave by remember { mutableStateOf(vm.videoLeaveMode) }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(leave == "pip", { leave = "pip"; vm.videoLeaveMode = "pip" }, { Text("Small window") })
+            FilterChip(leave == "audio", { leave = "audio"; vm.videoLeaveMode = "audio" }, { Text("Sound only") })
+            FilterChip(leave == "pause", { leave = "pause"; vm.videoLeaveMode = "pause" }, { Text("Pause") })
+        }
+        Text(
+            "Either way, every video remembers where you stopped and continues from there.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        HorizontalDivider()
         BackupSection(vm)
 
         HorizontalDivider()
@@ -137,7 +152,7 @@ private fun BackupSection(vm: MainViewModel) {
         Text("Keep this backup file updated automatically")
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = { create.launch("tg-music-player-backup.json.gz") }) { Text("Back up…") }
+        Button(onClick = { create.launch("tg-media-player-backup.json.gz") }) { Text("Back up…") }
         OutlinedButton(onClick = { open.launch(arrayOf("*/*")) }) { Text("Restore…") }
     }
     if (autoUri != null) {

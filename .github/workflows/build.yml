@@ -32,17 +32,17 @@ jobs:
       - name: Collect APKs
         run: |
           mkdir -p out
-          cp app/build/outputs/apk/release/app-universal-release.apk out/TGMusicPlayer.apk
-          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk out/TGMusicPlayer-arm64.apk
+          cp app/build/outputs/apk/release/app-universal-release.apk out/TGMediaPlayer.apk
+          cp app/build/outputs/apk/release/app-arm64-v8a-release.apk out/TGMediaPlayer-arm64.apk
           ls -la out
 
       - uses: actions/upload-artifact@v4
         with:
-          name: TGMusicPlayer-apk
+          name: TGMediaPlayer-apk
           path: out/*.apk
 
       # Every build on main replaces the APK on the "latest" release, so the newest app is
-      # always at the same link: Releases -> latest -> TGMusicPlayer.apk
+      # always at the same link: Releases -> latest -> TGMediaPlayer.apk
       - name: Publish to the "latest" release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -51,7 +51,7 @@ jobs:
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest out/*.apk \
             --title "Latest build (#${{ github.run_number }})" \
-            --notes "Built from ${{ github.sha }}. Install TGMusicPlayer.apk (works on every phone) or TGMusicPlayer-arm64.apk (smaller, for most modern phones)." \
+            --notes "Built from ${{ github.sha }}. Install TGMediaPlayer.apk (works on every phone) or TGMediaPlayer-arm64.apk (smaller, for most modern phones)." \
             --target ${{ github.sha }}
 
       # Posts the new version to your Telegram updates channel, where the app finds it and offers
@@ -68,11 +68,11 @@ jobs:
             exit 0
           fi
           TITLE=$(printf '%s' "$COMMIT_TITLE" | head -n 1 | cut -c1-200)
-          CAPTION=$(printf 'TG Music Player 0.1.%s\n%s\n\n#channelplayer build %s' "${{ github.run_number }}" "$TITLE" "${{ github.run_number }}")
+          CAPTION=$(printf 'TG Media Player 0.1.%s\n%s\n\n#channelplayer build %s' "${{ github.run_number }}" "$TITLE" "${{ github.run_number }}")
           curl -sS --fail-with-body \
             --form-string "chat_id=$TG_UPDATE_CHAT" \
             --form-string "caption=$CAPTION" \
-            -F "document=@out/TGMusicPlayer-arm64.apk;filename=TGMusicPlayer-0.1.${{ github.run_number }}.apk" \
+            -F "document=@out/TGMediaPlayer-arm64.apk;filename=TGMediaPlayer-0.1.${{ github.run_number }}.apk" \
             "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" > /tmp/tg.json \
             && echo "Posted to Telegram." \
             || { echo "Telegram post failed:"; sed 's/bot[0-9]*:[A-Za-z0-9_-]*/bot***/g' /tmp/tg.json; exit 1; }

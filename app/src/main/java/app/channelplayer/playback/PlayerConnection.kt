@@ -11,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import app.channelplayer.data.TrackRow
+import app.channelplayer.data.VideoRow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -33,14 +34,25 @@ data class NowPlaying(
     val artworkPath: String? = null,
     val previousTitle: String? = null,
     val nextTitle: String? = null,
-)
+) {
+    val isVideo: Boolean get() = isVideoKey(mediaId)
+}
+
+/** Media ids are "chatId:messageId" for tracks and "v:chatId:messageId" for videos. */
+fun parseMediaKey(id: String): Pair<Long, Long> {
+    val parts = id.removePrefix("v:").split(':')
+    return parts[0].toLong() to parts[1].toLong()
+}
+
+fun isVideoKey(id: String?): Boolean = id?.startsWith("v:") == true
 
 data class QueueEntry(val index: Int, val mediaId: String, val title: String, val artist: String)
 
 /** The app's connection to [PlaybackService]. */
 class PlayerConnection(context: Context) {
 
-    private var controller: MediaController? = null
+    var controller: MediaController? = null
+        private set
     private val pending = mutableListOf<(MediaController) -> Unit>()
 
     private val _state = MutableStateFlow(NowPlaying())
@@ -155,6 +167,29 @@ class PlayerConnection(context: Context) {
         play(tracks.shuffled(), 0, shuffle = false)
     }
 
+    /** Runs [block] with the controller as soon as it is connected. */
+    fun whenConnected(block: (MediaController) -> Unit) = withController(block)
+
+    /** Plays a video, resuming where the user stopped unless that was at the very end. */
+    fun playVideo(video: VideoRow, audioOnly: Boolean = false) = withController { c ->
+        val durationMs = video.durationSec * 1000L
+        val resumeAt = video.positionMs.takeIf { it > 5_000 && (durationMs == 0L || it < durationMs - 15_000) } ?: 0L
+        setVideoEnabled(!audioOnly)
+        c.shuffleModeEnabled = false
+        c.setMediaItem(video.toMediaItem(), resumeAt)
+        c.prepare()
+        c.play()
+    }
+
+    /** Turning video off while it plays in the background saves battery. */
+    fun setVideoEnabled(enabled: Boolean) = withController { c ->
+        c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, !enabled)
+            .build()
+    }
+
+    fun pause() = withController { it.pause() }
+
     fun playPause() = withController { if (it.isPlaying) it.pause() else { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() } }
     fun next() = withController { it.seekToNextMediaItem() }
     fun previous() = withController { it.seekToPrevious() }
@@ -169,6 +204,24 @@ class PlayerConnection(context: Context) {
     }
 
     companion object {
+        fun VideoRow.toMediaItem(): MediaItem = MediaItem.Builder()
+            .setMediaId("v:$key")
+            .setUri(TelegramDataSource.uriFor(chatId, messageId))
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(displayTitle)
+                    .setIsPlayable(true)
+                    .setIsBrowsable(false)
+                    .setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO)
+                    .setExtras(Bundle().apply {
+                        putLong("chatId", chatId)
+                        putLong("messageId", messageId)
+                        putBoolean("isVideo", true)
+                    })
+                    .build()
+            )
+            .build()
+
         fun TrackRow.toMediaItem(): MediaItem = MediaItem.Builder()
             .setMediaId(key)
             .setUri(TelegramDataSource.uriFor(chatId, messageId))

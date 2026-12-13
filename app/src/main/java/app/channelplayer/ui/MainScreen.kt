@@ -10,6 +10,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.animation.core.Animatable
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.remember
@@ -84,6 +85,7 @@ fun MainScreen(vm: MainViewModel) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
     val now by vm.player.state.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
 
     if (nowPlayingOpen) {
         BackHandler { nowPlayingOpen = false }
@@ -94,9 +96,13 @@ fun MainScreen(vm: MainViewModel) {
     Scaffold(
         bottomBar = {
             Column {
-                if (now.mediaId != null) MiniPlayer(vm, onOpen = { nowPlayingOpen = true })
+                if (now.mediaId != null) MiniPlayer(vm, onOpen = {
+                    if (now.isVideo) context.startActivity(android.content.Intent(context, VideoActivity::class.java))
+                    else nowPlayingOpen = true
+                })
                 NavigationBar {
                     NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.LibraryMusic, null) }, label = { Text("Library") })
+                    NavigationBarItem(tab == 3, { tab = 3 }, { Icon(Icons.Default.Movie, null) }, label = { Text("Videos") })
                     NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) }, label = { Text("Channels") })
                     NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
                 }
@@ -108,6 +114,7 @@ fun MainScreen(vm: MainViewModel) {
             when (tab) {
                 0 -> LibraryScreen(vm, onGoToChannels = { tab = 1 })
                 1 -> ChannelsScreen(vm)
+                3 -> VideosScreen(vm)
                 else -> SettingsScreen(vm)
             }
         }
@@ -190,7 +197,11 @@ private fun LibraryScreen(vm: MainViewModel, onGoToChannels: () -> Unit) {
 @Composable
 fun ScanProgress(ch: ChannelEntity) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-        val what = if (ch.phase == 0) "music posts" else "audio files sent as documents"
+        val what = when (ch.phase) {
+            0 -> "music posts"
+            1 -> "files"
+            else -> "videos"
+        }
         val fmt = NumberFormat.getInstance()
         Text(
             "Scanning ${ch.title}: $what ${fmt.format(ch.processed)}" +
@@ -331,7 +342,7 @@ private fun MiniCover(vm: MainViewModel, now: app.channelplayer.playback.NowPlay
         value = withContext(Dispatchers.IO) {
             data?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
                 ?: path?.let { BitmapFactory.decodeFile(it) }
-                ?: key?.split(':')?.let { k -> vm.miniThumb(k[0].toLong(), k[1].toLong()) }
+                ?: key?.let { k -> app.channelplayer.playback.parseMediaKey(k).let { (c, m) -> if (app.channelplayer.playback.isVideoKey(k)) vm.videoMiniThumb(c, m) else vm.miniThumb(c, m) } }
                     ?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
         }?.asImageBitmap()
     }

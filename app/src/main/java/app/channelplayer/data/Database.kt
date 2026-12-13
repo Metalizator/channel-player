@@ -13,6 +13,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /** One audio file posted in one of the user's channels. Keyed by chat and message, which never change. */
@@ -59,7 +61,7 @@ data class ChannelEntity(
     @PrimaryKey val chatId: Long,
     val title: String,
     val isChannel: Boolean,
-    /** Scan phase: 0 = music files, 1 = documents that are audio, 2 = done. */
+    /** Scan phase: 0 = music files, 1 = documents (audio or video files), 2 = videos, 3 = done. */
     val phase: Int = 0,
     /** Where the history scan continues from (0 = from the newest post). */
     val cursor: Long = 0,
@@ -71,7 +73,11 @@ data class ChannelEntity(
     val newestSeenId: Long = 0,
     @ColumnInfo(defaultValue = "0") val trackCount: Int = 0,
 ) {
-    val scanComplete: Boolean get() = phase >= 2
+    val scanComplete: Boolean get() = phase >= LAST_PHASE
+
+    companion object {
+        const val LAST_PHASE = 3
+    }
 }
 
 @Dao
@@ -111,6 +117,86 @@ interface TrackDao {
     suspend fun page(limit: Int, offset: Int): List<TrackEntity>
 }
 
+/** One video posted in one of the user's channels. */
+@Entity(
+    tableName = "videos",
+    primaryKeys = ["chatId", "messageId"],
+    indices = [Index("chatId"), Index("date")],
+)
+class VideoEntity(
+    val chatId: Long,
+    val messageId: Long,
+    val title: String,
+    val fileName: String,
+    val durationSec: Int,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+    val date: Int,
+    val miniThumb: ByteArray?,
+    val searchKey: String,
+    /** Where the user stopped watching, in milliseconds. */
+    @ColumnInfo(defaultValue = "0") val positionMs: Long = 0,
+    @ColumnInfo(defaultValue = "0") val lastWatched: Long = 0,
+)
+
+data class VideoRow(
+    val chatId: Long,
+    val messageId: Long,
+    val title: String,
+    val fileName: String,
+    val durationSec: Int,
+    val date: Int,
+    val positionMs: Long,
+) {
+    val key: String get() = "$chatId:$messageId"
+    val displayTitle: String get() = title.ifBlank { fileName.substringBeforeLast('.').ifBlank { "Video" } }
+    val progress: Float get() = if (durationSec > 0) (positionMs / 1000f / durationSec).coerceIn(0f, 1f) else 0f
+}
+
+@Dao
+interface VideoDao {
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertNew(videos: List<VideoEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(videos: List<VideoEntity>)
+
+    @Query("DELETE FROM videos WHERE chatId = :chatId AND messageId IN (:ids)")
+    suspend fun delete(chatId: Long, ids: List<Long>)
+
+    @Query("DELETE FROM videos WHERE chatId = :chatId")
+    suspend fun deleteChat(chatId: Long)
+
+    @Query(
+        "SELECT chatId, messageId, title, fileName, durationSec, date, positionMs FROM videos " +
+            "WHERE (:chatId = 0 OR chatId = :chatId) AND searchKey LIKE '%' || :query || '%' " +
+            "ORDER BY date DESC, messageId DESC"
+    )
+    fun search(query: String, chatId: Long = 0): Flow<List<VideoRow>>
+
+    @Query(
+        "SELECT chatId, messageId, title, fileName, durationSec, date, positionMs FROM videos " +
+            "WHERE positionMs > 0 ORDER BY lastWatched DESC LIMIT 20"
+    )
+    fun continueWatching(): Flow<List<VideoRow>>
+
+    @Query("SELECT miniThumb FROM videos WHERE chatId = :chatId AND messageId = :messageId")
+    suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray?
+
+    @Query("SELECT positionMs FROM videos WHERE chatId = :chatId AND messageId = :messageId")
+    suspend fun position(chatId: Long, messageId: Long): Long?
+
+    @Query("UPDATE videos SET positionMs = :positionMs, lastWatched = :now WHERE chatId = :chatId AND messageId = :messageId")
+    suspend fun savePosition(chatId: Long, messageId: Long, positionMs: Long, now: Long = System.currentTimeMillis())
+
+    @Query("SELECT COUNT(*) FROM videos WHERE chatId = :chatId")
+    suspend fun countFor(chatId: Long): Int
+
+    @Query("SELECT * FROM videos ORDER BY chatId, messageId LIMIT :limit OFFSET :offset")
+    suspend fun page(limit: Int, offset: Int): List<VideoEntity>
+}
+
 @Dao
 interface ChannelDao {
     @Query("SELECT * FROM channels ORDER BY title COLLATE NOCASE")
@@ -129,15 +215,32 @@ interface ChannelDao {
     suspend fun delete(chatId: Long)
 }
 
-@Database(entities = [TrackEntity::class, ChannelEntity::class], version = 1, exportSchema = true)
+@Database(entities = [TrackEntity::class, ChannelEntity::class, VideoEntity::class], version = 2, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun tracks(): TrackDao
     abstract fun channels(): ChannelDao
+    abstract fun videos(): VideoDao
 
     companion object {
+        /** Adds the videos table. Channels that finished scanning continue with the new video phase. */
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `videos` (`chatId` INTEGER NOT NULL, `messageId` INTEGER NOT NULL, " +
+                        "`title` TEXT NOT NULL, `fileName` TEXT NOT NULL, `durationSec` INTEGER NOT NULL, " +
+                        "`width` INTEGER NOT NULL, `height` INTEGER NOT NULL, `sizeBytes` INTEGER NOT NULL, " +
+                        "`date` INTEGER NOT NULL, `miniThumb` BLOB, `searchKey` TEXT NOT NULL, " +
+                        "`positionMs` INTEGER NOT NULL DEFAULT 0, `lastWatched` INTEGER NOT NULL DEFAULT 0, " +
+                        "PRIMARY KEY(`chatId`, `messageId`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_videos_chatId` ON `videos` (`chatId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_videos_date` ON `videos` (`date`)")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
-                .fallbackToDestructiveMigration(dropAllTables = true)
+                .addMigrations(MIGRATION_1_2)
                 .build()
     }
 }

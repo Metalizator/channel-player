@@ -14,6 +14,8 @@ import androidx.media3.session.MediaSessionService
 import app.channelplayer.container
 import app.channelplayer.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.net.Uri
@@ -28,6 +30,18 @@ class PlaybackService : MediaSessionService() {
 
     private var session: MediaSession? = null
     private var tracksSinceTrim = 0
+    private var positionSaver: Job? = null
+
+    private fun saveVideoPosition(item: MediaItem?, positionMs: Long, durationMs: Long) {
+        val extras = item?.mediaMetadata?.extras ?: return
+        if (!extras.getBoolean("isVideo")) return
+        val chatId = extras.getLong("chatId")
+        val messageId = extras.getLong("messageId")
+        // Watching to the end starts the video from the beginning next time.
+        val pos = if (durationMs != C.TIME_UNSET && durationMs > 0 && positionMs > durationMs - 15_000) 0L else positionMs
+        val container = application.container
+        container.scope.launch { container.db.videos().savePosition(chatId, messageId, pos) }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -46,6 +60,22 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (!isPlaying) saveVideoPosition(player.currentMediaItem, player.currentPosition, player.duration)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                // The video that was playing before a skip or auto-advance keeps its position.
+                if (oldPosition.mediaItemIndex != newPosition.mediaItemIndex || oldPosition.mediaItem?.mediaId != newPosition.mediaItem?.mediaId) {
+                    val finished = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
+                    saveVideoPosition(oldPosition.mediaItem, if (finished) 0L else oldPosition.positionMs, C.TIME_UNSET)
+                }
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 // Keep the streaming cache under the size limit as tracks get played.
                 if (++tracksSinceTrim >= 5) {
@@ -64,6 +94,14 @@ class PlaybackService : MediaSessionService() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        // Save the position of a playing video every few seconds, so nothing is lost if the app is killed.
+        positionSaver = container.scope.launch(Dispatchers.Main) {
+            while (true) {
+                delay(5_000)
+                if (player.isPlaying) saveVideoPosition(player.currentMediaItem, player.currentPosition, player.duration)
+            }
+        }
+
         session = MediaSession.Builder(this, player)
             .setSessionActivity(openApp)
             .build()
@@ -80,7 +118,9 @@ class PlaybackService : MediaSessionService() {
         val chatId = extras.getLong("chatId")
         val messageId = extras.getLong("messageId")
         container.scope.launch {
-            val path = container.telegram.coverPath(chatId, messageId) ?: return@launch
+            val isVideo = extras.getBoolean("isVideo")
+            val path = (if (isVideo) container.telegram.videoThumbPath(chatId, messageId) else container.telegram.coverPath(chatId, messageId))
+                ?: return@launch
             withContext(Dispatchers.Main) {
                 val index = player.currentMediaItemIndex
                 val current = player.currentMediaItem ?: return@withContext
@@ -113,6 +153,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        positionSaver?.cancel()
+        session?.player?.let { saveVideoPosition(it.currentMediaItem, it.currentPosition, it.duration) }
         session?.run {
             player.release()
             release()

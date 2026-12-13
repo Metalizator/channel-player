@@ -264,7 +264,7 @@ private fun Cover(vm: MainViewModel, now: NowPlaying) {
                 ?: path?.let { BitmapFactory.decodeFile(it) }
         }?.asImageBitmap()
         if (value == null && key != null) {
-            val (chatId, messageId) = key.split(':').let { it[0].toLong() to it[1].toLong() }
+            val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(key)
             value = vm.coverPath(chatId, messageId)?.let { p -> withContext(Dispatchers.IO) { BitmapFactory.decodeFile(p) } }?.asImageBitmap()
                 ?: vm.miniThumb(chatId, messageId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
         }

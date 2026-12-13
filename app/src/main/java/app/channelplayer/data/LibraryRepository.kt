@@ -4,6 +4,7 @@ import android.util.Log
 import dev.g000sha256.tdl.dto.SearchMessagesFilter
 import dev.g000sha256.tdl.dto.SearchMessagesFilterAudio
 import dev.g000sha256.tdl.dto.SearchMessagesFilterDocument
+import dev.g000sha256.tdl.dto.SearchMessagesFilterVideo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -31,6 +32,7 @@ class LibraryRepository(
 ) {
     private val tracks = db.tracks()
     private val channels = db.channels()
+    private val videos = db.videos()
     private val client get() = telegram.client
 
     val channelsFlow = channels.observeAll()
@@ -75,6 +77,7 @@ class LibraryRepository(
     suspend fun removeChannel(chatId: Long) {
         channels.delete(chatId)
         tracks.deleteChat(chatId)
+        videos.deleteChat(chatId)
     }
 
     /** Forgets what was indexed for a channel and scans it again from scratch. */
@@ -111,8 +114,20 @@ class LibraryRepository(
         }
     }
 
-    private fun filterFor(phase: Int): SearchMessagesFilter =
-        if (phase == 0) SearchMessagesFilterAudio() else SearchMessagesFilterDocument()
+    private fun filterFor(phase: Int): SearchMessagesFilter = when (phase) {
+        0 -> SearchMessagesFilterAudio()
+        1 -> SearchMessagesFilterDocument()
+        else -> SearchMessagesFilterVideo()
+    }
+
+    /** Saves the audio and video posts among [messages]. */
+    private suspend fun store(messages: List<dev.g000sha256.tdl.dto.Message>) {
+        val t = messages.mapNotNull { Telegram.toTrack(it) }
+        if (t.isNotEmpty()) tracks.upsertAll(t)
+        // Insert-or-ignore keeps the saved watch position of videos we already know.
+        val v = messages.mapNotNull { Telegram.toVideo(it) }
+        if (v.isNotEmpty()) videos.insertNew(v)
+    }
 
     /** Walks the history of one channel from where it last stopped. Progress is saved after every page. */
     private suspend fun fullScan(start: ChannelEntity) {
@@ -130,8 +145,7 @@ class LibraryRepository(
                     filter = filterFor(ch.phase),
                 )
             }
-            val found = page.messages.mapNotNull { Telegram.toTrack(it) }
-            if (found.isNotEmpty()) tracks.upsertAll(found)
+            store(page.messages.toList())
 
             val newest = page.messages.maxOfOrNull { it.id } ?: 0L
             val done = page.nextFromMessageId == 0L || page.messages.isEmpty()
@@ -158,7 +172,7 @@ class LibraryRepository(
     private suspend fun catchUp(ch: ChannelEntity) {
         client.openChat(ch.chatId)
         var newest = ch.newestSeenId
-        for (phase in 0..1) {
+        for (phase in 0 until ChannelEntity.LAST_PHASE) {
             var from = 0L
             pages@ while (true) {
                 val page = tg {
@@ -168,7 +182,7 @@ class LibraryRepository(
                     )
                 }
                 val fresh = page.messages.filter { it.id > ch.newestSeenId }
-                tracks.upsertAll(fresh.mapNotNull { Telegram.toTrack(it) })
+                store(fresh)
                 newest = maxOf(newest, page.messages.maxOfOrNull { it.id } ?: 0L)
                 if (fresh.size < page.messages.size || page.nextFromMessageId == 0L) break@pages
                 from = page.nextFromMessageId
@@ -184,8 +198,8 @@ class LibraryRepository(
             client.newMessageUpdates.collect { update ->
                 val m = update.message
                 val ch = channels.get(m.chatId) ?: return@collect
-                val track = Telegram.toTrack(m) ?: return@collect
-                tracks.upsertAll(listOf(track))
+                if (Telegram.toTrack(m) == null && Telegram.toVideo(m) == null) return@collect
+                store(listOf(m))
                 channels.upsert(ch.copy(newestSeenId = maxOf(ch.newestSeenId, m.id), trackCount = tracks.countFor(m.chatId)))
             }
         }
@@ -194,6 +208,7 @@ class LibraryRepository(
                 if (!update.isPermanent || update.fromCache) return@collect
                 val ch = channels.get(update.chatId) ?: return@collect
                 tracks.delete(update.chatId, update.messageIds.toList())
+                videos.delete(update.chatId, update.messageIds.toList())
                 channels.upsert(ch.copy(trackCount = tracks.countFor(update.chatId)))
             }
         }

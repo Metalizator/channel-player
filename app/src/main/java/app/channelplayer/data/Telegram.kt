@@ -25,6 +25,7 @@ import dev.g000sha256.tdl.dto.FileTypeDocument
 import dev.g000sha256.tdl.dto.Message
 import dev.g000sha256.tdl.dto.MessageAudio
 import dev.g000sha256.tdl.dto.MessageDocument
+import dev.g000sha256.tdl.dto.MessageVideo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -191,10 +192,22 @@ class Telegram(
         else -> null
     }
 
-    /** Finds the audio file of a post, fetching the post again so the file reference is always current. */
+    /** Finds the audio or video file of a post, fetching the post again so the file reference is always current. */
     suspend fun audioFile(chatId: Long, messageId: Long): File {
         val message = tg { client.getMessage(chatId, messageId) }
-        return audioFileOf(message) ?: throw IOException("Post $messageId no longer contains audio")
+        return audioFileOf(message) ?: videoFileOf(message) ?: throw IOException("Post $messageId no longer contains audio or video")
+    }
+
+    /** Downloads a video's preview picture and returns its local path. */
+    suspend fun videoThumbPath(chatId: Long, messageId: Long): String? {
+        val message = (client.getMessage(chatId, messageId) as? TdlResult.Success)?.result ?: return null
+        val thumb = when (val c = message.content) {
+            is MessageVideo -> c.cover?.sizes?.maxByOrNull { it.width }?.photo ?: c.video.thumbnail?.file
+            is MessageDocument -> c.document.thumbnail?.file
+            else -> null
+        } ?: return null
+        val f = (client.downloadFile(thumb.id, 8, 0, 0, true) as? TdlResult.Success)?.result ?: return null
+        return f.local.path.takeIf { f.local.isDownloadingCompleted && it.isNotBlank() }
     }
 
     /** Downloads the post's album cover and returns its local path, or null if there is none. */
@@ -250,6 +263,54 @@ class Telegram(
             is MessageAudio -> c.audio.audio
             is MessageDocument -> if (isAudioDocument(c.document.mimeType, c.document.fileName)) c.document.document else null
             else -> null
+        }
+
+        private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp", "avi", "ts")
+
+        fun isVideoDocument(mimeType: String, fileName: String): Boolean =
+            mimeType.startsWith("video/") || fileName.substringAfterLast('.', "").lowercase() in VIDEO_EXTENSIONS
+
+        fun videoFileOf(message: Message): File? = when (val c = message.content) {
+            is MessageVideo -> c.video.video
+            is MessageDocument -> if (isVideoDocument(c.document.mimeType, c.document.fileName)) c.document.document else null
+            else -> null
+        }
+
+        /** Turns a post into a video entry, or null if it isn't a video. */
+        fun toVideo(message: Message): VideoEntity? {
+            val c = message.content
+            val caption: String
+            val v: VideoEntity = when (c) {
+                is MessageVideo -> {
+                    caption = c.caption.text
+                    VideoEntity(
+                        chatId = message.chatId, messageId = message.id,
+                        title = caption.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(120) ?: "",
+                        fileName = c.video.fileName, durationSec = c.video.duration,
+                        width = c.video.width, height = c.video.height,
+                        sizeBytes = c.video.video.size.takeIf { it > 0 } ?: c.video.video.expectedSize,
+                        date = message.date, miniThumb = c.video.minithumbnail?.data, searchKey = "",
+                    )
+                }
+                is MessageDocument -> {
+                    val d = c.document
+                    if (!isVideoDocument(d.mimeType, d.fileName)) return null
+                    caption = c.caption.text
+                    VideoEntity(
+                        chatId = message.chatId, messageId = message.id,
+                        title = caption.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(120) ?: "",
+                        fileName = d.fileName, durationSec = 0, width = 0, height = 0,
+                        sizeBytes = d.document.size.takeIf { it > 0 } ?: d.document.expectedSize,
+                        date = message.date, miniThumb = d.minithumbnail?.data, searchKey = "",
+                    )
+                }
+                else -> return null
+            }
+            val key = listOf(v.title, v.fileName, caption).joinToString(" ").lowercase().take(500)
+            return VideoEntity(
+                v.chatId, v.messageId, v.title, v.fileName, v.durationSec, v.width, v.height, v.sizeBytes,
+                v.date, v.miniThumb, key,
+            )
         }
 
         fun isAudioDocument(mimeType: String, fileName: String): Boolean =

@@ -7,6 +7,7 @@ import app.channelplayer.container
 import app.channelplayer.data.AuthState
 import app.channelplayer.data.ChatSummary
 import app.channelplayer.data.TrackRow
+import app.channelplayer.data.VideoRow
 import app.channelplayer.data.UpdateState
 import app.channelplayer.data.AvailableUpdate
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -42,6 +43,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val tracks: StateFlow<List<TrackRow>> = combine(query.debounce(150), channelFilter) { q, ch -> q to ch }
         .flatMapLatest { (q, ch) -> c.db.tracks().search(q.trim().lowercase(), ch) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val videoQuery = MutableStateFlow("")
+    val videos: StateFlow<List<VideoRow>> = combine(videoQuery.debounce(150), channelFilter) { q, ch -> q to ch }
+        .flatMapLatest { (q, ch) -> c.db.videos().search(q.trim().lowercase(), ch) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val continueWatching = c.db.videos().continueWatching()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Opens the full-screen player; resumes the video if it's already the one playing. */
+    fun openVideo(context: android.content.Context, v: VideoRow) {
+        if (player.state.value.mediaId != "v:${v.key}") player.playVideo(v)
+        context.startActivity(android.content.Intent(context, VideoActivity::class.java))
+    }
+
+    fun playVideoAudioOnly(v: VideoRow) {
+        player.playVideo(v, audioOnly = true)
+        toast.value = "Playing the sound of ${v.displayTitle}"
+    }
+
+    fun preloadVideo(v: VideoRow) {
+        c.preloader.preload(listOf(v.key))
+        toast.value = "Downloading ${v.displayTitle}"
+    }
+
+    suspend fun videoMiniThumb(chatId: Long, messageId: Long): ByteArray? = c.db.videos().miniThumb(chatId, messageId)
+    suspend fun videoThumbPath(chatId: Long, messageId: Long): String? = telegram.videoThumbPath(chatId, messageId)
+
+    var videoLeaveMode: String
+        get() = prefs.videoLeaveMode
+        set(value) { prefs.videoLeaveMode = value }
 
     val channels = library.channelsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val trackCount = library.trackCount.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)

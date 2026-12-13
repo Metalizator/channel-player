@@ -79,6 +79,31 @@ class BackupManager(
                 offset += page.size
             }
             w.endArray()
+            w.name("videos").beginArray()
+            offset = 0
+            while (true) {
+                val page = db.videos().page(500, offset)
+                if (page.isEmpty()) break
+                for (v in page) {
+                    w.beginObject()
+                    w.name("c").value(v.chatId)
+                    w.name("m").value(v.messageId)
+                    w.name("t").value(v.title)
+                    w.name("f").value(v.fileName)
+                    w.name("d").value(v.durationSec.toLong())
+                    w.name("w").value(v.width.toLong())
+                    w.name("h").value(v.height.toLong())
+                    w.name("s").value(v.sizeBytes)
+                    w.name("dt").value(v.date.toLong())
+                    w.name("k").value(v.searchKey)
+                    w.name("p").value(v.positionMs)
+                    w.name("lw").value(v.lastWatched)
+                    v.miniThumb?.let { w.name("th").value(Base64.encodeToString(it, Base64.NO_WRAP)) }
+                    w.endObject()
+                }
+                offset += page.size
+            }
+            w.endArray()
             w.endObject()
         }
         Result(channels.size, trackCount)
@@ -94,7 +119,7 @@ class BackupManager(
             r.beginObject()
             while (r.hasNext()) {
                 when (r.nextName()) {
-                    "format" -> require(r.nextString() == "channel-player-backup") { "This isn't a TG Music Player backup" }
+                    "format" -> require(r.nextString() == "channel-player-backup") { "This isn't a TG Media Player backup" }
                     "apiId" -> apiId = r.nextLong().toInt()
                     "apiHash" -> apiHash = r.nextString()
                     "cacheLimitMb" -> prefs.setCacheLimitMb(r.nextInt())
@@ -120,6 +145,19 @@ class BackupManager(
                         }
                         db.tracks().upsertAll(batch)
                         trackCount += batch.size
+                        r.endArray()
+                    }
+                    "videos" -> {
+                        r.beginArray()
+                        val batch = ArrayList<VideoEntity>(500)
+                        while (r.hasNext()) {
+                            batch.add(readVideo(r))
+                            if (batch.size == 500) {
+                                db.videos().upsertAll(batch)
+                                batch.clear()
+                            }
+                        }
+                        db.videos().upsertAll(batch)
                         r.endArray()
                     }
                     else -> r.skipValue()
@@ -164,6 +202,33 @@ class BackupManager(
         }
         r.endObject()
         return c
+    }
+
+    private fun readVideo(r: JsonReader): VideoEntity {
+        var chatId = 0L; var messageId = 0L; var title = ""; var fileName = ""; var duration = 0
+        var width = 0; var height = 0; var size = 0L; var date = 0; var key = ""; var pos = 0L; var lw = 0L
+        var thumb: ByteArray? = null
+        r.beginObject()
+        while (r.hasNext()) {
+            when (r.nextName()) {
+                "c" -> chatId = r.nextLong()
+                "m" -> messageId = r.nextLong()
+                "t" -> title = r.nextString()
+                "f" -> fileName = r.nextString()
+                "d" -> duration = r.nextInt()
+                "w" -> width = r.nextInt()
+                "h" -> height = r.nextInt()
+                "s" -> size = r.nextLong()
+                "dt" -> date = r.nextInt()
+                "k" -> key = r.nextString()
+                "p" -> pos = r.nextLong()
+                "lw" -> lw = r.nextLong()
+                "th" -> thumb = Base64.decode(r.nextString(), Base64.NO_WRAP)
+                else -> r.skipValue()
+            }
+        }
+        r.endObject()
+        return VideoEntity(chatId, messageId, title, fileName, duration, width, height, size, date, thumb, key, pos, lw)
     }
 
     private fun readTrack(r: JsonReader): TrackEntity {
