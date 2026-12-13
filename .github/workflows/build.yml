@@ -67,12 +67,16 @@ jobs:
             echo "Telegram secrets not set, skipping."
             exit 0
           fi
-          TITLE=$(printf '%s' "$COMMIT_TITLE" | head -n 1 | cut -c1-200)
+          # Only the text after a "Notes:" line in the commit message is shown to users.
+          # The rest of the commit message stays private.
+          TITLE=$(printf '%s\n' "$COMMIT_TITLE" | sed -n '/^Notes:/,$p' | sed '1s/^Notes:[[:space:]]*//' \
+            | grep -v -E '^(Co-Authored-By|Claude-Session):' | sed '/^[[:space:]]*$/d' | head -n 8 | cut -c1-200)
+          [ -z "$TITLE" ] && TITLE="Improvements and fixes."
           CAPTION=$(printf 'TG Media Player 0.1.%s\n%s\n\n#channelplayer build %s' "${{ github.run_number }}" "$TITLE" "${{ github.run_number }}")
           curl -sS --fail-with-body \
             --form-string "chat_id=$TG_UPDATE_CHAT" \
             --form-string "caption=$CAPTION" \
             -F "document=@out/TGMediaPlayer-arm64.apk;filename=TGMediaPlayer-0.1.${{ github.run_number }}.apk" \
             "https://api.telegram.org/bot${TG_BOT_TOKEN}/sendDocument" > /tmp/tg.json \
-            && echo "Posted to Telegram." \
+            && echo "Posted to Telegram, message_id $(grep -o '"message_id":[0-9]*' /tmp/tg.json | head -n 1 | cut -d: -f2)." \
             || { echo "Telegram post failed:"; sed 's/bot[0-9]*:[A-Za-z0-9_-]*/bot***/g' /tmp/tg.json; exit 1; }
