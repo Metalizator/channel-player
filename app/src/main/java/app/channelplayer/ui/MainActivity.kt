@@ -1,0 +1,48 @@
+package app.channelplayer.ui
+
+import android.Manifest
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.channelplayer.data.AuthState
+
+class MainActivity : ComponentActivity() {
+
+    private val vm: MainViewModel by viewModels()
+
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= 33) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        setContent {
+            ChannelPlayerTheme {
+                Surface(Modifier.fillMaxSize()) { Root(vm) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Root(vm: MainViewModel) {
+    val auth by vm.auth.collectAsStateWithLifecycle()
+    when (auth) {
+        AuthState.Ready -> MainScreen(vm)
+        AuthState.Loading, AuthState.LoggingOut, AuthState.Closed -> LoadingScreen(vm)
+        else -> AuthScreen(vm, auth)
+    }
+}

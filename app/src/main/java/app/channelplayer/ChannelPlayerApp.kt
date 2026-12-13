@@ -1,0 +1,36 @@
+package app.channelplayer
+
+import android.app.Application
+import app.channelplayer.data.AppDatabase
+import app.channelplayer.data.LibraryRepository
+import app.channelplayer.data.Prefs
+import app.channelplayer.data.Telegram
+import app.channelplayer.playback.PlayerConnection
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+class ChannelPlayerApp : Application() {
+
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+    }
+}
+
+/** Simple manual dependency container that lives as long as the process. */
+class AppContainer(app: Application) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val prefs = Prefs(app)
+    val db = AppDatabase.build(app)
+    val telegram = Telegram(app, prefs, scope)
+    val library = LibraryRepository(telegram, db, prefs, scope)
+
+    /** Created on first use from the main thread. */
+    val player by lazy { PlayerConnection(app) }
+}
+
+val Application.container: AppContainer get() = (this as ChannelPlayerApp).container

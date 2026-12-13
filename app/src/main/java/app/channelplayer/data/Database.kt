@@ -1,0 +1,140 @@
+package app.channelplayer.data
+
+import android.content.Context
+import androidx.room.ColumnInfo
+import androidx.room.Dao
+import androidx.room.Database
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
+import androidx.room.Query
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.Upsert
+import kotlinx.coroutines.flow.Flow
+
+/** One audio file posted in one of the user's channels. Keyed by chat and message, which never change. */
+@Entity(
+    tableName = "tracks",
+    primaryKeys = ["chatId", "messageId"],
+    indices = [Index("chatId"), Index("date")],
+)
+class TrackEntity(
+    val chatId: Long,
+    val messageId: Long,
+    val title: String,
+    val artist: String,
+    val fileName: String,
+    val durationSec: Int,
+    val sizeBytes: Long,
+    val mimeType: String,
+    /** Unix time of the post. */
+    val date: Int,
+    val caption: String,
+    /** Tiny blurred cover from Telegram (a few hundred bytes), shown in lists. */
+    val miniThumb: ByteArray?,
+    /** Lower-cased title, artist and file name, used for search. */
+    val searchKey: String,
+)
+
+/** Lightweight row for lists, without the thumbnail bytes. */
+data class TrackRow(
+    val chatId: Long,
+    val messageId: Long,
+    val title: String,
+    val artist: String,
+    val fileName: String,
+    val durationSec: Int,
+    val date: Int,
+) {
+    val key: String get() = "$chatId:$messageId"
+    val displayTitle: String get() = title.ifBlank { fileName.substringBeforeLast('.').ifBlank { "Unknown track" } }
+    val displayArtist: String get() = artist.ifBlank { "Unknown artist" }
+}
+
+@Entity(tableName = "channels")
+data class ChannelEntity(
+    @PrimaryKey val chatId: Long,
+    val title: String,
+    val isChannel: Boolean,
+    /** Scan phase: 0 = music files, 1 = documents that are audio, 2 = done. */
+    val phase: Int = 0,
+    /** Where the history scan continues from (0 = from the newest post). */
+    val cursor: Long = 0,
+    /** Messages processed in the current phase. */
+    val processed: Int = 0,
+    /** Total messages Telegram reports for the current phase. */
+    val phaseTotal: Int = 0,
+    /** Newest message id seen at the time of the last full or catch-up scan. */
+    val newestSeenId: Long = 0,
+    @ColumnInfo(defaultValue = "0") val trackCount: Int = 0,
+) {
+    val scanComplete: Boolean get() = phase >= 2
+}
+
+@Dao
+interface TrackDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(tracks: List<TrackEntity>)
+
+    @Query("DELETE FROM tracks WHERE chatId = :chatId AND messageId IN (:ids)")
+    suspend fun delete(chatId: Long, ids: List<Long>)
+
+    @Query("DELETE FROM tracks WHERE chatId = :chatId")
+    suspend fun deleteChat(chatId: Long)
+
+    @Query(
+        "SELECT chatId, messageId, title, artist, fileName, durationSec, date FROM tracks " +
+            "WHERE (:chatId = 0 OR chatId = :chatId) AND searchKey LIKE '%' || :query || '%' " +
+            "ORDER BY date DESC, messageId DESC"
+    )
+    fun search(query: String, chatId: Long = 0): Flow<List<TrackRow>>
+
+    @Query(
+        "SELECT chatId, messageId, title, artist, fileName, durationSec, date FROM tracks " +
+            "WHERE (:chatId = 0 OR chatId = :chatId) AND searchKey LIKE '%' || :query || '%'"
+    )
+    suspend fun searchOnce(query: String, chatId: Long = 0): List<TrackRow>
+
+    @Query("SELECT miniThumb FROM tracks WHERE chatId = :chatId AND messageId = :messageId")
+    suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray?
+
+    @Query("SELECT COUNT(*) FROM tracks WHERE chatId = :chatId")
+    suspend fun countFor(chatId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM tracks")
+    fun countAll(): Flow<Int>
+}
+
+@Dao
+interface ChannelDao {
+    @Query("SELECT * FROM channels ORDER BY title COLLATE NOCASE")
+    fun observeAll(): Flow<List<ChannelEntity>>
+
+    @Query("SELECT * FROM channels")
+    suspend fun all(): List<ChannelEntity>
+
+    @Query("SELECT * FROM channels WHERE chatId = :chatId")
+    suspend fun get(chatId: Long): ChannelEntity?
+
+    @Upsert
+    suspend fun upsert(channel: ChannelEntity)
+
+    @Query("DELETE FROM channels WHERE chatId = :chatId")
+    suspend fun delete(chatId: Long)
+}
+
+@Database(entities = [TrackEntity::class, ChannelEntity::class], version = 1, exportSchema = true)
+abstract class AppDatabase : RoomDatabase() {
+    abstract fun tracks(): TrackDao
+    abstract fun channels(): ChannelDao
+
+    companion object {
+        fun build(context: Context): AppDatabase =
+            Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
+                .fallbackToDestructiveMigration(dropAllTables = true)
+                .build()
+    }
+}

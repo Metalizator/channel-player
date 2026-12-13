@@ -1,0 +1,306 @@
+package app.channelplayer.data
+
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import dev.g000sha256.tdl.TdlClient
+import dev.g000sha256.tdl.TdlResult
+import dev.g000sha256.tdl.dto.AuthorizationState
+import dev.g000sha256.tdl.dto.AuthorizationStateClosed
+import dev.g000sha256.tdl.dto.AuthorizationStateClosing
+import dev.g000sha256.tdl.dto.AuthorizationStateLoggingOut
+import dev.g000sha256.tdl.dto.AuthorizationStateReady
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitCode
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitPassword
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitPhoneNumber
+import dev.g000sha256.tdl.dto.AuthorizationStateWaitTdlibParameters
+import dev.g000sha256.tdl.dto.Chat
+import dev.g000sha256.tdl.dto.ChatListArchive
+import dev.g000sha256.tdl.dto.ChatListMain
+import dev.g000sha256.tdl.dto.ChatTypeBasicGroup
+import dev.g000sha256.tdl.dto.ChatTypeSupergroup
+import dev.g000sha256.tdl.dto.File
+import dev.g000sha256.tdl.dto.FileTypeAudio
+import dev.g000sha256.tdl.dto.FileTypeDocument
+import dev.g000sha256.tdl.dto.Message
+import dev.g000sha256.tdl.dto.MessageAudio
+import dev.g000sha256.tdl.dto.MessageDocument
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.IOException
+import java.util.Locale
+
+sealed interface AuthState {
+    data object Loading : AuthState
+    data object NeedApiCredentials : AuthState
+    data object WaitPhone : AuthState
+    data class WaitCode(val phone: String) : AuthState
+    data class WaitPassword(val hint: String) : AuthState
+    data object Ready : AuthState
+    data object LoggingOut : AuthState
+    data object Closed : AuthState
+}
+
+data class ChatSummary(val id: Long, val title: String, val isChannel: Boolean)
+
+class TelegramException(val code: Int, message: String) : IOException(message)
+
+/** Returns the value or throws, waiting and retrying automatically when Telegram asks us to slow down. */
+suspend fun <T> tg(call: suspend () -> TdlResult<T>): T {
+    var attempts = 0
+    while (true) {
+        when (val r = call()) {
+            is TdlResult.Success -> return r.result
+            is TdlResult.Failure -> {
+                val wait = Regex("retry after (\\d+)").find(r.message)?.groupValues?.get(1)?.toLongOrNull()
+                if (r.code == 429 && wait != null && attempts < 5) {
+                    attempts++
+                    delay(wait * 1000 + 500)
+                } else {
+                    throw TelegramException(r.code, r.message)
+                }
+            }
+        }
+    }
+}
+
+/** Wraps TDLib: sign-in, chats, and access to audio files. */
+class Telegram(
+    private val context: Context,
+    private val prefs: Prefs,
+    private val scope: CoroutineScope,
+) {
+    val client: TdlClient = TdlClient.create()
+
+    private val _auth = MutableStateFlow<AuthState>(AuthState.Loading)
+    val auth: StateFlow<AuthState> = _auth
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError
+
+    private val paramsMutex = Mutex()
+    private var paramsSent = false
+
+    init {
+        scope.launch {
+            client.authorizationStateUpdates.collect { onState(it.authorizationState) }
+        }
+        scope.launch {
+            client.setLogVerbosityLevel(1)
+            (client.getAuthorizationState() as? TdlResult.Success)?.let { onState(it.result) }
+        }
+    }
+
+    private suspend fun onState(state: AuthState0) {
+        _auth.value = when (state) {
+            is AuthorizationStateWaitTdlibParameters -> {
+                if (prefs.hasApiCredentials) {
+                    sendParameters()
+                    AuthState.Loading
+                } else {
+                    AuthState.NeedApiCredentials
+                }
+            }
+            is AuthorizationStateWaitPhoneNumber -> AuthState.WaitPhone
+            is AuthorizationStateWaitCode -> AuthState.WaitCode(state.codeInfo.phoneNumber)
+            is AuthorizationStateWaitPassword -> AuthState.WaitPassword(state.passwordHint)
+            is AuthorizationStateReady -> AuthState.Ready
+            is AuthorizationStateLoggingOut, is AuthorizationStateClosing -> AuthState.LoggingOut
+            is AuthorizationStateClosed -> AuthState.Closed
+            else -> {
+                _authError.value = "This sign-in step isn't supported yet: ${state::class.simpleName}"
+                _auth.value
+            }
+        }
+    }
+
+    private suspend fun sendParameters() {
+        paramsMutex.withLock {
+            if (paramsSent) return
+            paramsSent = true
+        }
+        val base = context.filesDir
+        val result = client.setTdlibParameters(
+            useTestDc = false,
+            databaseDirectory = java.io.File(base, "tdlib").absolutePath,
+            filesDirectory = java.io.File(base, "tdlib_files").absolutePath,
+            databaseEncryptionKey = ByteArray(0),
+            useFileDatabase = true,
+            useChatInfoDatabase = true,
+            useMessageDatabase = true,
+            useSecretChats = false,
+            apiId = prefs.apiId,
+            apiHash = prefs.apiHash,
+            systemLanguageCode = Locale.getDefault().language.ifBlank { "en" },
+            deviceModel = "${Build.MANUFACTURER} ${Build.MODEL}",
+            systemVersion = "Android ${Build.VERSION.RELEASE}",
+            applicationVersion = "0.1",
+        )
+        if (result is TdlResult.Failure) {
+            paramsSent = false
+            _authError.value = result.message
+            Log.e(TAG, "setTdlibParameters failed: ${result.message}")
+        }
+    }
+
+    fun submitApiCredentials(apiId: Int, apiHash: String) {
+        prefs.apiId = apiId
+        prefs.apiHash = apiHash.trim()
+        _auth.value = AuthState.Loading
+        scope.launch { sendParameters() }
+    }
+
+    fun submitPhone(phone: String) = authCall { client.setAuthenticationPhoneNumber(phone.trim()) }
+    fun submitCode(code: String) = authCall { client.checkAuthenticationCode(code.trim()) }
+    fun submitPassword(password: String) = authCall { client.checkAuthenticationPassword(password) }
+
+    private fun authCall(block: suspend () -> TdlResult<*>) {
+        _authError.value = null
+        scope.launch {
+            val r = block()
+            if (r is TdlResult.Failure) _authError.value = friendlyError(r.message)
+        }
+    }
+
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    suspend fun logOut() {
+        client.logOut()
+    }
+
+    /** All channels and groups the user is in, from both the main list and the archive. */
+    suspend fun loadChats(): List<ChatSummary> {
+        val ids = LinkedHashSet<Long>()
+        for (list in listOf(ChatListMain(), ChatListArchive())) {
+            val r = client.getChats(list, 2000)
+            if (r is TdlResult.Success) ids.addAll(r.result.chatIds.toList())
+        }
+        return ids.mapNotNull { id -> (client.getChat(id) as? TdlResult.Success)?.result?.toSummary() }
+            .sortedBy { it.title.lowercase() }
+    }
+
+    private fun Chat.toSummary(): ChatSummary? = when (val t = type) {
+        is ChatTypeSupergroup -> ChatSummary(id, title, t.isChannel)
+        is ChatTypeBasicGroup -> ChatSummary(id, title, false)
+        else -> null
+    }
+
+    /** Finds the audio file of a post, fetching the post again so the file reference is always current. */
+    suspend fun audioFile(chatId: Long, messageId: Long): File {
+        val message = tg { client.getMessage(chatId, messageId) }
+        return audioFileOf(message) ?: throw IOException("Post $messageId no longer contains audio")
+    }
+
+    /** Downloads the post's album cover and returns its local path, or null if there is none. */
+    suspend fun coverPath(chatId: Long, messageId: Long): String? {
+        val message = (client.getMessage(chatId, messageId) as? TdlResult.Success)?.result ?: return null
+        val thumb = when (val c = message.content) {
+            is MessageAudio -> c.audio.albumCoverThumbnail?.file ?: c.audio.externalAlbumCovers.firstOrNull()?.file
+            is MessageDocument -> c.document.thumbnail?.file
+            else -> null
+        } ?: return null
+        val f = (client.downloadFile(thumb.id, 1, 0, 0, true) as? TdlResult.Success)?.result ?: return null
+        return f.local.path.takeIf { f.local.isDownloadingCompleted && it.isNotBlank() }
+    }
+
+    /**
+     * Keeps the streaming cache under the user's limit. TDLib removes the files that were used
+     * longest ago first. Files used in the last hour are never removed.
+     */
+    suspend fun trimCache() {
+        val limitBytes = prefs.cacheLimitMb.value.toLong() * 1024 * 1024
+        client.optimizeStorage(
+            size = limitBytes,
+            ttl = 10 * 365 * 24 * 3600,
+            count = 1_000_000,
+            immunityDelay = 3600,
+            fileTypes = arrayOf(FileTypeAudio(), FileTypeDocument()),
+            chatIds = LongArray(0),
+            excludeChatIds = LongArray(0),
+            returnDeletedFileStatistics = false,
+            chatLimit = 0,
+        )
+    }
+
+    suspend fun cacheSizeBytes(): Long =
+        (client.getStorageStatisticsFast() as? TdlResult.Success)?.result?.filesSize ?: 0L
+
+    private fun friendlyError(message: String): String = when {
+        message.contains("PHONE_NUMBER_INVALID") -> "That phone number isn't valid. Include the country code, like +1 555 123 4567."
+        message.contains("PHONE_CODE_INVALID") -> "That code is wrong. Check the latest message from Telegram."
+        message.contains("PHONE_CODE_EXPIRED") -> "That code has expired. Go back and request a new one."
+        message.contains("PASSWORD_HASH_INVALID") -> "Wrong password."
+        message.contains("API_ID_INVALID") || message.contains("API_ID_PUBLISHED_FLOOD") ->
+            "Telegram rejected the api_id / api_hash. Use 'Reset app' and enter them again."
+        else -> message
+    }
+
+    companion object {
+        private const val TAG = "Telegram"
+
+        private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "alac", "aiff", "ape", "mka")
+
+        fun audioFileOf(message: Message): File? = when (val c = message.content) {
+            is MessageAudio -> c.audio.audio
+            is MessageDocument -> if (isAudioDocument(c.document.mimeType, c.document.fileName)) c.document.document else null
+            else -> null
+        }
+
+        fun isAudioDocument(mimeType: String, fileName: String): Boolean =
+            mimeType.startsWith("audio/") || fileName.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS
+
+        /** Turns a post into a library entry, or null if it isn't audio. */
+        fun toTrack(message: Message): TrackEntity? {
+            val c = message.content
+            val track = when (c) {
+                is MessageAudio -> TrackEntity(
+                    chatId = message.chatId,
+                    messageId = message.id,
+                    title = c.audio.title,
+                    artist = c.audio.performer,
+                    fileName = c.audio.fileName,
+                    durationSec = c.audio.duration,
+                    sizeBytes = c.audio.audio.size.takeIf { it > 0 } ?: c.audio.audio.expectedSize,
+                    mimeType = c.audio.mimeType,
+                    date = message.date,
+                    caption = c.caption.text,
+                    miniThumb = c.audio.albumCoverMinithumbnail?.data,
+                    searchKey = "",
+                )
+                is MessageDocument -> {
+                    val d = c.document
+                    if (!isAudioDocument(d.mimeType, d.fileName)) return null
+                    TrackEntity(
+                        chatId = message.chatId,
+                        messageId = message.id,
+                        title = "",
+                        artist = "",
+                        fileName = d.fileName,
+                        durationSec = 0,
+                        sizeBytes = d.document.size.takeIf { it > 0 } ?: d.document.expectedSize,
+                        mimeType = d.mimeType,
+                        date = message.date,
+                        caption = c.caption.text,
+                        miniThumb = d.minithumbnail?.data,
+                        searchKey = "",
+                    )
+                }
+                else -> return null
+            }
+            val key = listOf(track.title, track.artist, track.fileName).joinToString(" ").lowercase()
+            return TrackEntity(
+                track.chatId, track.messageId, track.title, track.artist, track.fileName, track.durationSec,
+                track.sizeBytes, track.mimeType, track.date, track.caption, track.miniThumb, key,
+            )
+        }
+    }
+}
+
+private typealias AuthState0 = AuthorizationState
