@@ -65,7 +65,7 @@ fun AuthScreen(vm: MainViewModel, state: AuthState) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Spacer(Modifier.height(32.dp))
-        Text("Channel Player", style = MaterialTheme.typography.headlineMedium)
+        Text("TG Music Player", style = MaterialTheme.typography.headlineMedium)
         when (state) {
             AuthState.NeedApiCredentials -> ApiCredentialsStep(vm)
             AuthState.WaitPhone -> SingleFieldStep(

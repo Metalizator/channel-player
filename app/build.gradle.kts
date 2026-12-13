@@ -21,6 +21,9 @@ android {
         val apiHash = (System.getenv("TG_API_HASH") ?: "").trim().filter { it.isLetterOrDigit() }
         buildConfigField("int", "TG_API_ID", apiId.toString())
         buildConfigField("String", "TG_API_HASH", "\"$apiHash\"")
+        // Telegram channel where CI posts new versions (chat id like -1001234567890).
+        val updateChat = (System.getenv("TG_UPDATE_CHAT") ?: "").trim().toLongOrNull() ?: 0L
+        buildConfigField("long", "TG_UPDATE_CHAT", "${updateChat}L")
     }
 
     signingConfigs {

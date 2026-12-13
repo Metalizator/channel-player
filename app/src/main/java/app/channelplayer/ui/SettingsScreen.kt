@@ -2,6 +2,9 @@ package app.channelplayer.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.Button
@@ -81,6 +84,9 @@ fun SettingsScreen(vm: MainViewModel) {
         BackupSection(vm)
 
         HorizontalDivider()
+        UpdatesSection(vm)
+
+        HorizontalDivider()
         Text("Account", style = MaterialTheme.typography.titleMedium)
         OutlinedButton(onClick = { confirmLogout = true }) { Text("Sign out of Telegram") }
         ApiKeysSection(vm)
@@ -131,7 +137,7 @@ private fun BackupSection(vm: MainViewModel) {
         Text("Keep this backup file updated automatically")
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = { create.launch("channel-player-backup.json.gz") }) { Text("Back up…") }
+        Button(onClick = { create.launch("tg-music-player-backup.json.gz") }) { Text("Back up…") }
         OutlinedButton(onClick = { open.launch(arrayOf("*/*")) }) { Text("Restore…") }
     }
     if (autoUri != null) {
@@ -179,6 +185,62 @@ private fun ApiKeysSection(vm: MainViewModel) {
                 ) { Text("Save and restart") }
             },
             dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun UpdatesSection(vm: MainViewModel) {
+    val state by vm.updateState.collectAsStateWithLifecycle()
+    var showIds by remember { mutableStateOf(false) }
+    Text("Updates", style = MaterialTheme.typography.titleMedium)
+    Text("Version 0.1.${vm.currentBuild} (build ${vm.currentBuild})", style = MaterialTheme.typography.bodyMedium)
+    Text(
+        when (val s = state) {
+            is app.channelplayer.data.UpdateState.Checking -> "Checking…"
+            is app.channelplayer.data.UpdateState.UpToDate -> "You have the latest version."
+            is app.channelplayer.data.UpdateState.Available -> "Build ${s.update.build} is available."
+            is app.channelplayer.data.UpdateState.Downloading -> "Downloading build ${s.update.build}…"
+            is app.channelplayer.data.UpdateState.Failed -> s.message
+            is app.channelplayer.data.UpdateState.NotConfigured -> "This build has no updates channel set."
+            else -> if (vm.updateChannelId != 0L) "New versions come from your updates channel." else "This build has no updates channel set."
+        },
+        style = MaterialTheme.typography.bodySmall,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { vm.checkForUpdates() }) { Text("Check now") }
+        (state as? app.channelplayer.data.UpdateState.Available)?.let { a ->
+            Button(onClick = { vm.installUpdate(a.update) }) { Text("Update") }
+        }
+    }
+    TextButton(onClick = { showIds = true; vm.loadChats() }) { Text("Show chat IDs (for setting up the updates channel)") }
+    if (showIds) {
+        val chats by vm.chats.collectAsStateWithLifecycle()
+        AlertDialog(
+            onDismissRequest = { showIds = false },
+            title = { Text("Chat IDs") },
+            text = {
+                val list = chats
+                if (list == null) {
+                    Text("Loading…")
+                } else {
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.height(400.dp)) {
+                        items(list.size) { i ->
+                            val c = list[i]
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { vm.copyToClipboard("Chat ID", c.id.toString()) }
+                                    .padding(vertical = 8.dp),
+                            ) {
+                                Text(c.title, maxLines = 1)
+                                Text(c.id.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showIds = false }) { Text("Close") } },
         )
     }
 }

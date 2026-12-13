@@ -7,6 +7,7 @@ import app.channelplayer.playback.Preloader
 import app.channelplayer.data.LibraryRepository
 import app.channelplayer.data.Prefs
 import app.channelplayer.data.Telegram
+import app.channelplayer.data.UpdateManager
 import app.channelplayer.playback.PlayerConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,6 +33,7 @@ class AppContainer(app: Application) {
     val library = LibraryRepository(telegram, db, prefs, scope)
     val preloader = Preloader(telegram, scope)
     val backup = BackupManager(app, prefs, db, telegram)
+    val updates = UpdateManager(app, telegram)
 
     init {
         library.onScanFinished = { backup.autoBackupIfDue() }

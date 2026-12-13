@@ -7,6 +7,8 @@ import app.channelplayer.container
 import app.channelplayer.data.AuthState
 import app.channelplayer.data.ChatSummary
 import app.channelplayer.data.TrackRow
+import app.channelplayer.data.UpdateState
+import app.channelplayer.data.AvailableUpdate
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -58,13 +60,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch {
-            auth.collect { if (it == AuthState.Ready) library.start() }
+            auth.collect {
+                if (it == AuthState.Ready) {
+                    library.start()
+                    c.updates.check()
+                }
+            }
         }
         // A backup location from before a reinstall can't be written any more.
         prefs.autoBackupUri?.let { saved ->
             val ok = app.contentResolver.persistedUriPermissions.any { it.uri.toString() == saved && it.isWritePermission }
             if (!ok) prefs.autoBackupUri = null
         }
+    }
+
+    val updateState = c.updates.state
+    val updateChannelId get() = c.updates.channelId
+    val currentBuild get() = c.updates.currentBuild
+
+    fun checkForUpdates() = viewModelScope.launch {
+        when (val r = c.updates.check()) {
+            is UpdateState.UpToDate -> toast.value = "You have the latest version"
+            is UpdateState.NotConfigured -> toast.value = "No updates channel is set up in this build"
+            is UpdateState.Failed -> toast.value = r.message
+            else -> Unit
+        }
+    }
+
+    fun installUpdate(u: AvailableUpdate) = viewModelScope.launch { c.updates.install(u) }
+
+    fun copyToClipboard(label: String, text: String) {
+        val cm = getApplication<Application>().getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText(label, text))
+        toast.value = "Copied $text"
     }
 
     fun preloadUpcoming(count: Int) {

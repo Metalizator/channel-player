@@ -94,7 +94,7 @@ class BackupManager(
             r.beginObject()
             while (r.hasNext()) {
                 when (r.nextName()) {
-                    "format" -> require(r.nextString() == "channel-player-backup") { "This isn't a Channel Player backup" }
+                    "format" -> require(r.nextString() == "channel-player-backup") { "This isn't a TG Music Player backup" }
                     "apiId" -> apiId = r.nextLong().toInt()
                     "apiHash" -> apiHash = r.nextString()
                     "cacheLimitMb" -> prefs.setCacheLimitMb(r.nextInt())

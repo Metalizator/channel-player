@@ -103,7 +103,8 @@ fun MainScreen(vm: MainViewModel) {
             }
         },
     ) { padding ->
-        Box(Modifier.padding(padding)) {
+        Column(Modifier.padding(padding)) {
+            UpdateBanner(vm)
             when (tab) {
                 0 -> LibraryScreen(vm, onGoToChannels = { tab = 1 })
                 1 -> ChannelsScreen(vm)
@@ -350,4 +351,29 @@ fun formatDuration(ms: Long): String {
     val m = (s % 3600) / 60
     val sec = s % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%d:%02d".format(m, sec)
+}
+
+@Composable
+private fun UpdateBanner(vm: MainViewModel) {
+    val state by vm.updateState.collectAsStateWithLifecycle()
+    val s = state
+    val update = when (s) {
+        is app.channelplayer.data.UpdateState.Available -> s.update
+        is app.channelplayer.data.UpdateState.Downloading -> s.update
+        else -> return
+    }
+    val downloading = s is app.channelplayer.data.UpdateState.Downloading
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("New version available (build ${update.build})", style = MaterialTheme.typography.titleSmall)
+                if (update.notes.isNotBlank()) Text(update.notes, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+            if (downloading) {
+                androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp))
+            } else {
+                androidx.compose.material3.Button(onClick = { vm.installUpdate(update) }) { Text("Update") }
+            }
+        }
+    }
 }
