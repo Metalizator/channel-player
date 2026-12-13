@@ -1,6 +1,8 @@
 package app.channelplayer.ui
 
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -94,8 +96,12 @@ fun AuthScreen(vm: MainViewModel, state: AuthState) {
             else -> Unit
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        val restore = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) vm.importBackup(uri)
+        }
+        TextButton(onClick = { restore.launch(arrayOf("*/*")) }) { Text("Restore library from a backup file") }
         if (state != AuthState.NeedApiCredentials) {
-            TextButton(onClick = { vm.resetApp() }) { Text("Start over (re-enter API keys)") }
+            TextButton(onClick = { vm.resetApp() }) { Text("Start over") }
         }
     }
 }

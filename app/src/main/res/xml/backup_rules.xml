@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android's automatic Google backup keeps only the small settings file (API keys, cache and
+     preload settings, backup location). The Telegram session and the music cache are excluded. -->
+<full-backup-content>
+    <include domain="sharedpref" path="settings.xml" />
+</full-backup-content>

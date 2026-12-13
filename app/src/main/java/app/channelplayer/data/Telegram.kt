@@ -149,8 +149,7 @@ class Telegram(
     }
 
     fun submitApiCredentials(apiId: Int, apiHash: String) {
-        prefs.apiId = apiId
-        prefs.apiHash = apiHash.trim()
+        prefs.setCustomKeys(apiId, apiHash)
         _auth.value = AuthState.Loading
         scope.launch { sendParameters() }
     }
@@ -206,7 +205,7 @@ class Telegram(
             is MessageDocument -> c.document.thumbnail?.file
             else -> null
         } ?: return null
-        val f = (client.downloadFile(thumb.id, 1, 0, 0, true) as? TdlResult.Success)?.result ?: return null
+        val f = (client.downloadFile(thumb.id, 16, 0, 0, true) as? TdlResult.Success)?.result ?: return null
         return f.local.path.takeIf { f.local.isDownloadingCompleted && it.isNotBlank() }
     }
 

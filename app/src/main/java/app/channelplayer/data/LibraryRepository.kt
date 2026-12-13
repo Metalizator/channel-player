@@ -39,6 +39,9 @@ class LibraryRepository(
     private val _scanError = MutableStateFlow<String?>(null)
     val scanError: StateFlow<String?> = _scanError
 
+    /** Runs after each scan pass, used to refresh the automatic backup. */
+    var onScanFinished: (suspend () -> Unit)? = null
+
     private val scanMutex = Mutex()
     private var scanJob: Job? = null
     private var started = false
@@ -56,7 +59,10 @@ class LibraryRepository(
 
     fun requestScan() {
         if (scanJob?.isActive == true) return
-        scanJob = scope.launch { scanAll() }
+        scanJob = scope.launch {
+            scanAll()
+            onScanFinished?.invoke()
+        }
     }
 
     suspend fun addChannel(chat: ChatSummary) {

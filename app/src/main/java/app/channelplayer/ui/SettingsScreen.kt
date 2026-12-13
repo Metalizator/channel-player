@@ -1,6 +1,14 @@
 package app.channelplayer.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -56,9 +64,27 @@ fun SettingsScreen(vm: MainViewModel) {
         )
 
         HorizontalDivider()
+        Text("Preload", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "While a song plays, download this many of the next songs in the background, so skipping is instant " +
+                "and they play without signal.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        val preload by vm.prefs.preloadCount.collectAsStateWithLifecycle()
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (n in listOf(0, 1, 2, 3, 5, 10)) {
+                FilterChip(preload == n, { vm.setPreloadCount(n) }, { Text(if (n == 0) "Off" else "$n") })
+            }
+        }
+
+        HorizontalDivider()
+        BackupSection(vm)
+
+        HorizontalDivider()
         Text("Account", style = MaterialTheme.typography.titleMedium)
         OutlinedButton(onClick = { confirmLogout = true }) { Text("Sign out of Telegram") }
-        TextButton(onClick = { vm.resetApp() }) { Text("Reset app (clears API keys, session and library)") }
+        ApiKeysSection(vm)
+        TextButton(onClick = { vm.resetApp() }) { Text("Reset app (clears session, settings and library)") }
     }
 
     if (confirmLogout) {
@@ -78,4 +104,81 @@ private fun formatBytes(b: Long): String = when {
     b >= 1L shl 30 -> "%.1f GB".format(b / (1L shl 30).toDouble())
     b >= 1L shl 20 -> "%.0f MB".format(b / (1L shl 20).toDouble())
     else -> "${b / 1024} KB"
+}
+
+@Composable
+private fun BackupSection(vm: MainViewModel) {
+    var keepUpdated by remember { mutableStateOf(true) }
+    var autoUri by remember { mutableStateOf(vm.prefs.autoBackupUri) }
+    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/gzip")) { uri ->
+        if (uri != null) {
+            vm.exportBackup(uri, keepUpdated)
+            if (keepUpdated) autoUri = uri.toString()
+        }
+    }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importBackup(uri)
+    }
+    Text("Backup", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Saves your channels, the scanned library and your settings to one file. In the file picker you can choose " +
+            "Google Drive. After a reinstall, restore the file and sign in, with no rescan needed. " +
+            "Your basic settings are also saved by Android's own Google backup.",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(keepUpdated, { keepUpdated = it })
+        Text("Keep this backup file updated automatically")
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { create.launch("channel-player-backup.json.gz") }) { Text("Back up…") }
+        OutlinedButton(onClick = { open.launch(arrayOf("*/*")) }) { Text("Restore…") }
+    }
+    if (autoUri != null) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Automatic backup is on.",
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = { vm.stopAutoBackup(); autoUri = null }) { Text("Turn off") }
+        }
+    }
+}
+
+@Composable
+private fun ApiKeysSection(vm: MainViewModel) {
+    var open by remember { mutableStateOf(false) }
+    val p = vm.prefs
+    Text(
+        when {
+            p.hasCustomKeys -> "Using your own API keys."
+            p.hasBuiltInKeys -> "Using the API keys built into this app."
+            else -> "Using your own API keys."
+        },
+        style = MaterialTheme.typography.bodySmall,
+    )
+    TextButton(onClick = { open = true }) { Text("Use different API keys…") }
+    if (open) {
+        var id by remember { mutableStateOf("") }
+        var hash by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text("Use different API keys") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("From my.telegram.org → API development tools. You'll need to sign in again. Your library is kept.")
+                    OutlinedTextField(id, { v -> id = v.filter(Char::isDigit).take(10) }, label = { Text("api_id") }, singleLine = true)
+                    OutlinedTextField(hash, { v -> hash = v.trim() }, label = { Text("api_hash") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = id.toIntOrNull() != null && hash.length >= 16,
+                    onClick = { open = false; vm.useCustomKeys(id.toInt(), hash) },
+                ) { Text("Save and restart") }
+            },
+            dismissButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
+        )
+    }
 }

@@ -5,6 +5,21 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.animation.core.Animatable
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -194,32 +209,42 @@ fun ScanProgress(ch: ChannelEntity) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Thumb(vm, t, Modifier.size(48.dp))
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                t.displayTitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (playing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            Text(
-                t.displayArtist + if (t.durationSec > 0) " · " + formatDuration(t.durationSec * 1000L) else "",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    var menu by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onClick, onLongClick = { menu = true })
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Thumb(vm, t, Modifier.size(48.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    t.displayTitle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (playing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    t.displayArtist + if (t.durationSec > 0) " · " + formatDuration(t.durationSec * 1000L) else "",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
+        }
+        DropdownMenu(menu, { menu = false }, modifier = Modifier.align(Alignment.TopEnd)) {
+            DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; vm.player.playNext(t); vm.toast.value = "Plays next" })
+            DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menu = false; vm.player.addToQueue(t); vm.toast.value = "Added to queue" })
+            DropdownMenuItem(text = { Text("Preload (download now)") }, onClick = { menu = false; vm.preload(t) })
         }
     }
 }
@@ -245,12 +270,41 @@ fun Thumb(vm: MainViewModel, t: TrackRow, modifier: Modifier) {
 @Composable
 private fun MiniPlayer(vm: MainViewModel, onOpen: () -> Unit) {
     val now by vm.player.state.collectAsStateWithLifecycle()
-    Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    val scope = rememberCoroutineScope()
+    val offset = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    Surface(
+        tonalElevation = 3.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .pointerInput(Unit) {
+                val threshold = with(density) { 72.dp.toPx() }
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        val v = offset.value
+                        scope.launch {
+                            if (v < -threshold) vm.player.next() else if (v > threshold) vm.player.previous()
+                            offset.animateTo(0f)
+                        }
+                    },
+                    onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                ) { change, dx ->
+                    change.consume()
+                    scope.launch { offset.snapTo(offset.value + dx) }
+                }
+            },
+    ) {
+        Row(
+            Modifier.graphicsLayer { translationX = offset.value }.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MiniCover(vm, now, Modifier.size(44.dp))
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(now.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    now.error ?: now.artist,
+                    now.error ?: now.nextTitle?.let { "Next: $it" } ?: now.artist,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.bodySmall,
@@ -264,6 +318,29 @@ private fun MiniPlayer(vm: MainViewModel, onOpen: () -> Unit) {
                 Icon(Icons.Default.SkipNext, "Next")
             }
         }
+    }
+}
+
+@Composable
+private fun MiniCover(vm: MainViewModel, now: app.channelplayer.playback.NowPlaying, modifier: Modifier) {
+    val image by produceState<ImageBitmap?>(null, now.mediaId, now.artworkData, now.artworkPath) {
+        val data = now.artworkData
+        val path = now.artworkPath
+        val key = now.mediaId
+        value = withContext(Dispatchers.IO) {
+            data?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                ?: path?.let { BitmapFactory.decodeFile(it) }
+                ?: key?.split(':')?.let { k -> vm.miniThumb(k[0].toLong(), k[1].toLong()) }
+                    ?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+        }?.asImageBitmap()
+    }
+    Box(
+        modifier.clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        val b = image
+        if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Icon(Icons.Default.MusicNote, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

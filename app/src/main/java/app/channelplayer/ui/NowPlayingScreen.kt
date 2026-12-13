@@ -1,8 +1,13 @@
 package app.channelplayer.ui
 
 import android.graphics.BitmapFactory
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,8 +20,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -26,12 +39,16 @@ import androidx.compose.material.icons.filled.RepeatOne
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
-import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -41,23 +58,45 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
+import app.channelplayer.playback.NowPlaying
+import app.channelplayer.playback.QueueEntry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
+/**
+ * Gestures:
+ * - Cover: tap = play/pause, double-tap left/right half = back/forward 10 s, swipe left/right = next/previous.
+ * - Swipe down anywhere = close.
+ * - Next/previous buttons: tap = skip, hold = fast seek.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
     val now by vm.player.state.collectAsStateWithLifecycle()
+    val preload by vm.preloadStatus.collectAsStateWithLifecycle()
+    var queueOpen by remember { mutableStateOf(false) }
+    var preloadMenu by remember { mutableStateOf(false) }
 
     var position by remember { mutableLongStateOf(0L) }
     var duration by remember { mutableLongStateOf(0L) }
@@ -65,55 +104,71 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
     var dragValue by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(Unit) {
         while (true) {
-            position = vm.player.position
+            if (!dragging) position = vm.player.position
             duration = vm.player.duration
-            delay(500)
+            delay(250)
         }
     }
 
-    val cover by produceState<ImageBitmap?>(null, now.mediaId) {
-        value = null
-        val id = now.mediaId ?: return@produceState
-        val (chatId, messageId) = id.split(':').let { it[0].toLong() to it[1].toLong() }
-        value = vm.coverPath(chatId, messageId)?.let { BitmapFactory.decodeFile(it)?.asImageBitmap() }
-    }
+    val density = LocalDensity.current
+    var dragDown by remember { mutableFloatStateOf(0f) }
 
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp),
+        Modifier
+            .fillMaxSize()
+            .graphicsLayer { translationY = dragDown.coerceAtLeast(0f) }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures(
+                    onDragEnd = {
+                        if (dragDown > with(density) { 120.dp.toPx() }) onClose()
+                        dragDown = 0f
+                    },
+                    onDragCancel = { dragDown = 0f },
+                ) { _, dy -> dragDown += dy }
+            }
+            .safeDrawingPadding()
+            .padding(horizontal = 24.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Row(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(Icons.Default.KeyboardArrowDown, "Close") }
             Spacer(Modifier.weight(1f))
             if (now.queueSize > 0) {
-                Text(
-                    "${now.queueIndex + 1} / ${now.queueSize}",
-                    style = MaterialTheme.typography.labelLarge,
-                    modifier = Modifier.align(Alignment.CenterVertically),
-                )
+                Text("${now.queueIndex + 1} / ${now.queueSize}", style = MaterialTheme.typography.labelLarge)
             }
+            Spacer(Modifier.weight(1f))
+            Box {
+                IconButton(onClick = { preloadMenu = true }) { Icon(Icons.Default.Download, "Preload") }
+                DropdownMenu(preloadMenu, { preloadMenu = false }) {
+                    for (n in listOf(5, 10, 25, 50)) {
+                        DropdownMenuItem(text = { Text("Preload next $n tracks") }, onClick = {
+                            preloadMenu = false
+                            vm.preloadUpcoming(n)
+                        })
+                    }
+                }
+            }
+            IconButton(onClick = { queueOpen = true }) { Icon(Icons.AutoMirrored.Filled.QueueMusic, "Queue") }
         }
-        Spacer(Modifier.height(16.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            val c = cover
-            if (c != null) Image(c, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            else Icon(Icons.Default.MusicNote, null, Modifier.size(96.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (preload.active) {
+            Text(
+                "Preloading ${preload.done} of ${preload.requested}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(12.dp))
+
+        Cover(vm, now)
+
+        Spacer(Modifier.height(20.dp))
         Text(now.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         Text(now.artist, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         now.error?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(6.dp))
+            Text(it, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall)
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(12.dp))
 
         if (duration > 0) {
             Slider(
@@ -125,16 +180,20 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
                     dragging = false
                 },
                 valueRange = 0f..duration.toFloat(),
+                modifier = Modifier.height(48.dp),
             )
         } else {
-            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 20.dp))
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 22.dp))
         }
         Row(Modifier.fillMaxWidth()) {
             Text(formatDuration(if (dragging) dragValue.toLong() else position), style = MaterialTheme.typography.labelMedium)
             Spacer(Modifier.weight(1f))
-            Text(if (duration > 0) formatDuration(duration) else "--:--", style = MaterialTheme.typography.labelMedium)
+            Text(
+                if (duration > 0) "-" + formatDuration(duration - (if (dragging) dragValue.toLong() else position)) else "--:--",
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
 
         Row(
             Modifier.fillMaxWidth(),
@@ -142,16 +201,22 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = { vm.player.toggleShuffle() }) {
-                Icon(
-                    Icons.Default.Shuffle, "Shuffle",
-                    tint = if (now.shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Icon(Icons.Default.Shuffle, "Shuffle", tint = if (now.shuffle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton(onClick = { vm.player.previous() }) { Icon(Icons.Default.SkipPrevious, "Previous", Modifier.size(36.dp)) }
-            FilledIconButton(onClick = { vm.player.playPause() }, modifier = Modifier.size(72.dp)) {
-                Icon(if (now.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", Modifier.size(40.dp))
+            HoldToSeekButton(Icons.Default.SkipPrevious, "Previous", onTap = { vm.player.previous() }, onHoldStep = { vm.player.seekBy(-5_000) })
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(76.dp).clip(CircleShape).clickable { vm.player.playPause() },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        if (now.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause",
+                        Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onPrimary,
+                    )
+                }
             }
-            IconButton(onClick = { vm.player.next() }, enabled = now.hasNext) { Icon(Icons.Default.SkipNext, "Next", Modifier.size(36.dp)) }
+            HoldToSeekButton(Icons.Default.SkipNext, "Next", onTap = { vm.player.next() }, onHoldStep = { vm.player.seekBy(5_000) })
             IconButton(onClick = { vm.player.cycleRepeat() }) {
                 Icon(
                     if (now.repeatMode == Player.REPEAT_MODE_ONE) Icons.Default.RepeatOne else Icons.Default.Repeat,
@@ -161,8 +226,168 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
             }
         }
         if (now.isBuffering) {
-            Spacer(Modifier.height(8.dp))
             Text("Loading from Telegram…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(12.dp))
+        NeighbourLine("Previous", now.previousTitle) { vm.player.previous() }
+        NeighbourLine("Next", now.nextTitle) { vm.player.next() }
+    }
+
+    if (queueOpen) {
+        ModalBottomSheet(onDismissRequest = { queueOpen = false }) {
+            QueueSheet(vm, now)
+        }
+    }
+}
+
+@Composable
+private fun NeighbourLine(label: String, title: String?, onClick: () -> Unit) {
+    if (title == null) return
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(72.dp))
+        Text(title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun Cover(vm: MainViewModel, now: NowPlaying) {
+    val key = now.mediaId
+    // Best available: cover inside the audio file, then the post's cover, then the tiny preview.
+    val image by produceState<ImageBitmap?>(null, key, now.artworkData, now.artworkPath) {
+        val data = now.artworkData
+        val path = now.artworkPath
+        value = withContext(Dispatchers.IO) {
+            data?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                ?: path?.let { BitmapFactory.decodeFile(it) }
+        }?.asImageBitmap()
+        if (value == null && key != null) {
+            val (chatId, messageId) = key.split(':').let { it[0].toLong() to it[1].toLong() }
+            value = vm.coverPath(chatId, messageId)?.let { p -> withContext(Dispatchers.IO) { BitmapFactory.decodeFile(p) } }?.asImageBitmap()
+                ?: vm.miniThumb(chatId, messageId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+        }
+    }
+
+    val scope = rememberCoroutineScope()
+    val offset = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    var seekFlash by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(seekFlash) { if (seekFlash != null) { delay(600); seekFlash = null } }
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .graphicsLayer {
+                translationX = offset.value
+                alpha = 1f - (abs(offset.value) / (size.width.coerceAtLeast(1f))).coerceIn(0f, 0.6f)
+            }
+            .clip(RoundedCornerShape(20.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = { vm.player.playPause() },
+                    onDoubleTap = { p ->
+                        if (p.x < size.width / 2) { vm.player.seekBy(-10_000); seekFlash = "« 10 s" }
+                        else { vm.player.seekBy(10_000); seekFlash = "10 s »" }
+                    },
+                )
+            }
+            .pointerInput(Unit) {
+                val threshold = with(density) { 96.dp.toPx() }
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        val v = offset.value
+                        scope.launch {
+                            when {
+                                v < -threshold -> vm.player.next()
+                                v > threshold -> vm.player.previous()
+                            }
+                            offset.animateTo(0f)
+                        }
+                    },
+                    onDragCancel = { scope.launch { offset.animateTo(0f) } },
+                ) { change, dx ->
+                    change.consume()
+                    scope.launch { offset.snapTo(offset.value + dx) }
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        val b = image
+        if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        else Icon(Icons.Default.MusicNote, null, Modifier.size(96.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        seekFlash?.let {
+            Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)) {
+                Text(it, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            }
+        }
+    }
+}
+
+/** Tap to skip; hold to seek repeatedly while pressed. */
+@Composable
+private fun HoldToSeekButton(icon: ImageVector, label: String, onTap: () -> Unit, onHoldStep: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    Box(
+        Modifier
+            .size(56.dp)
+            .clip(CircleShape)
+            .pointerInput(Unit) {
+                detectTapGestures(onPress = {
+                    var held = false
+                    val job: Job = scope.launch {
+                        delay(400)
+                        held = true
+                        while (true) {
+                            onHoldStep()
+                            delay(200)
+                        }
+                    }
+                    val released = tryAwaitRelease()
+                    job.cancel()
+                    if (released && !held) onTap()
+                })
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(icon, label, Modifier.size(38.dp))
+    }
+}
+
+@Composable
+private fun QueueSheet(vm: MainViewModel, now: NowPlaying) {
+    val queue = remember(now.queueSize, now.mediaId, now.shuffle) { vm.player.queue() }
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "Up next · ${queue.size} tracks",
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().height(480.dp)) {
+            itemsIndexed(queue, key = { i, e -> "$i-${e.mediaId}" }) { i, e -> QueueRow(vm, e, current = i == 0) }
+        }
+    }
+}
+
+@Composable
+private fun QueueRow(vm: MainViewModel, e: QueueEntry, current: Boolean) {
+    Row(
+        Modifier.fillMaxWidth().clickable { vm.player.jumpTo(e.index) }.padding(start = 16.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                e.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+            Text(e.artist, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (!current) {
+            IconButton(onClick = { vm.player.removeAt(e.index) }) { Icon(Icons.Default.Close, "Remove from queue") }
         }
     }
 }

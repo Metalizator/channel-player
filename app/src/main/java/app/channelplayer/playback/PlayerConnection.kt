@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
 import androidx.core.content.ContextCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -26,7 +27,15 @@ data class NowPlaying(
     val queueSize: Int = 0,
     val queueIndex: Int = 0,
     val error: String? = null,
+    /** Cover embedded in the audio file, if any. */
+    val artworkData: ByteArray? = null,
+    /** Cover from the Telegram post, once downloaded. */
+    val artworkPath: String? = null,
+    val previousTitle: String? = null,
+    val nextTitle: String? = null,
 )
+
+data class QueueEntry(val index: Int, val mediaId: String, val title: String, val artist: String)
 
 /** The app's connection to [PlaybackService]. */
 class PlayerConnection(context: Context) {
@@ -72,7 +81,57 @@ class PlayerConnection(context: Context) {
             queueSize = c.mediaItemCount,
             queueIndex = c.currentMediaItemIndex,
             error = c.playerError?.let { it.cause?.message ?: it.message },
+            artworkData = md.artworkData,
+            artworkPath = md.artworkUri?.takeIf { it.scheme == "file" }?.path,
+            previousTitle = c.previousMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { c.label(it) },
+            nextTitle = c.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let { c.label(it) },
         )
+    }
+
+    private fun Player.label(index: Int): String {
+        val m = getMediaItemAt(index).mediaMetadata
+        val artist = m.artist?.toString()
+        return listOfNotNull(m.title?.toString(), artist?.takeIf { it.isNotBlank() && it != "Unknown artist" }).joinToString(" · ")
+    }
+
+    /** The queue in the order it will play, starting from the current track. */
+    fun queue(): List<QueueEntry> {
+        val c = controller ?: return emptyList()
+        val timeline = c.currentTimeline
+        if (timeline.isEmpty) return emptyList()
+        val out = ArrayList<QueueEntry>(c.mediaItemCount)
+        var i = c.currentMediaItemIndex
+        val repeat = Player.REPEAT_MODE_OFF
+        while (i != C.INDEX_UNSET && out.size < c.mediaItemCount) {
+            val item = c.getMediaItemAt(i)
+            out.add(QueueEntry(i, item.mediaId, item.mediaMetadata.title?.toString() ?: "", item.mediaMetadata.artist?.toString() ?: ""))
+            i = timeline.getNextWindowIndex(i, repeat, c.shuffleModeEnabled)
+        }
+        return out
+    }
+
+    fun upcoming(count: Int): List<String> = controller?.let { upcomingKeys(it, count) } ?: emptyList()
+
+    fun jumpTo(index: Int) = withController { it.seekTo(index, 0L); it.play() }
+    fun removeAt(index: Int) = withController { it.removeMediaItem(index) }
+    fun seekBy(deltaMs: Long) = withController {
+        val d = it.duration
+        val target = (it.currentPosition + deltaMs).coerceAtLeast(0L)
+        it.seekTo(if (d > 0) target.coerceAtMost(d - 1000) else target)
+    }
+
+    /** Puts [track] right after the current one. */
+    fun playNext(track: TrackRow) = withController {
+        if (it.mediaItemCount == 0) {
+            play(listOf(track))
+        } else {
+            val at = if (it.shuffleModeEnabled) it.mediaItemCount else it.currentMediaItemIndex + 1
+            it.addMediaItem(at, track.toMediaItem())
+        }
+    }
+
+    fun addToQueue(track: TrackRow) = withController {
+        if (it.mediaItemCount == 0) play(listOf(track)) else it.addMediaItem(track.toMediaItem())
     }
 
     val position: Long get() = controller?.currentPosition ?: 0L

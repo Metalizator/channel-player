@@ -23,6 +23,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
         run: ./gradlew --no-daemon assembleRelease
 
       - name: Collect APKs

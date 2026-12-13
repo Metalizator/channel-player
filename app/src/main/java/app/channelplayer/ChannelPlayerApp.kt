@@ -2,6 +2,8 @@ package app.channelplayer
 
 import android.app.Application
 import app.channelplayer.data.AppDatabase
+import app.channelplayer.data.BackupManager
+import app.channelplayer.playback.Preloader
 import app.channelplayer.data.LibraryRepository
 import app.channelplayer.data.Prefs
 import app.channelplayer.data.Telegram
@@ -28,6 +30,12 @@ class AppContainer(app: Application) {
     val db = AppDatabase.build(app)
     val telegram = Telegram(app, prefs, scope)
     val library = LibraryRepository(telegram, db, prefs, scope)
+    val preloader = Preloader(telegram, scope)
+    val backup = BackupManager(app, prefs, db, telegram)
+
+    init {
+        library.onScanFinished = { backup.autoBackupIfDue() }
+    }
 
     /** Created on first use from the main thread. */
     val player by lazy { PlayerConnection(app) }

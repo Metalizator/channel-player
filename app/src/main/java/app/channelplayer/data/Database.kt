@@ -106,6 +106,9 @@ interface TrackDao {
 
     @Query("SELECT COUNT(*) FROM tracks")
     fun countAll(): Flow<Int>
+
+    @Query("SELECT * FROM tracks ORDER BY chatId, messageId LIMIT :limit OFFSET :offset")
+    suspend fun page(limit: Int, offset: Int): List<TrackEntity>
 }
 
 @Dao

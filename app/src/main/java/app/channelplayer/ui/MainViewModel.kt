@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.FlowPreview
 import android.content.Intent
+import android.net.Uri
 import kotlin.system.exitProcess
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -50,10 +51,77 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _cacheBytes = MutableStateFlow(0L)
     val cacheBytes: StateFlow<Long> = _cacheBytes
 
+    val preloadStatus = c.preloader.status
+
+    /** One-line messages for the user, such as backup results. */
+    val toast = MutableStateFlow<String?>(null)
+
     init {
         viewModelScope.launch {
             auth.collect { if (it == AuthState.Ready) library.start() }
         }
+        // A backup location from before a reinstall can't be written any more.
+        prefs.autoBackupUri?.let { saved ->
+            val ok = app.contentResolver.persistedUriPermissions.any { it.uri.toString() == saved && it.isWritePermission }
+            if (!ok) prefs.autoBackupUri = null
+        }
+    }
+
+    fun preloadUpcoming(count: Int) {
+        c.preloader.preload(player.upcoming(count))
+        toast.value = "Preloading the next $count tracks"
+    }
+
+    fun preload(track: TrackRow) {
+        c.preloader.preload(listOf(track.key))
+        toast.value = "Downloading ${track.displayTitle}"
+    }
+
+    fun setPreloadCount(n: Int) = prefs.setPreloadCount(n)
+
+    fun exportBackup(uri: Uri, keepUpdated: Boolean) = viewModelScope.launch {
+        try {
+            val r = c.backup.export(uri)
+            if (keepUpdated) {
+                val app = getApplication<Application>()
+                app.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                prefs.autoBackupUri = uri.toString()
+                prefs.lastAutoBackup = System.currentTimeMillis()
+            }
+            toast.value = "Backup saved: ${r.channels} channels, ${r.tracks} tracks" +
+                if (keepUpdated) ". It will be kept up to date." else ""
+        } catch (e: Exception) {
+            toast.value = "Backup failed: ${e.message}"
+        }
+    }
+
+    fun stopAutoBackup() {
+        prefs.autoBackupUri = null
+        toast.value = "Automatic backup turned off"
+    }
+
+    fun importBackup(uri: Uri) = viewModelScope.launch {
+        try {
+            val r = c.backup.import(uri)
+            toast.value = "Restored ${r.channels} channels and ${r.tracks} tracks"
+            if (auth.value == AuthState.Ready) library.requestScan()
+        } catch (e: Exception) {
+            toast.value = "Restore failed: ${e.message}"
+        }
+    }
+
+    /** Switches to different API keys. Requires signing in again, the library is kept. */
+    fun useCustomKeys(id: Int, hash: String) = viewModelScope.launch {
+        prefs.setCustomKeys(id, hash)
+        if (auth.value != AuthState.NeedApiCredentials) {
+            telegram.client.close()
+            auth.first { it == AuthState.Closed }
+        }
+        val app = getApplication<Application>()
+        java.io.File(app.filesDir, "tdlib").deleteRecursively()
+        restart()
     }
 
     fun loadChats() {
@@ -79,6 +147,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun playFrom(list: List<TrackRow>, index: Int) = player.play(list, index)
 
     suspend fun miniThumb(row: TrackRow): ByteArray? = c.db.tracks().miniThumb(row.chatId, row.messageId)
+    suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray? = c.db.tracks().miniThumb(chatId, messageId)
     suspend fun coverPath(chatId: Long, messageId: Long): String? = telegram.coverPath(chatId, messageId)
 
     fun refreshCacheSize() = viewModelScope.launch { _cacheBytes.value = telegram.cacheSizeBytes() }

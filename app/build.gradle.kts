@@ -15,6 +15,12 @@ android {
         targetSdk = 36
         versionCode = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
         versionName = "0.1.${System.getenv("GITHUB_RUN_NUMBER") ?: "0"}"
+
+        // Built-in Telegram API keys, injected by CI from repository secrets. Never put them in code.
+        val apiId = (System.getenv("TG_API_ID") ?: "").trim().toIntOrNull() ?: 0
+        val apiHash = (System.getenv("TG_API_HASH") ?: "").trim().filter { it.isLetterOrDigit() }
+        buildConfigField("int", "TG_API_ID", apiId.toString())
+        buildConfigField("String", "TG_API_HASH", "\"$apiHash\"")
     }
 
     signingConfigs {
@@ -53,6 +59,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     lint {
