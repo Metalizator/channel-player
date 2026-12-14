@@ -104,6 +104,27 @@ class BackupManager(
                 offset += page.size
             }
             w.endArray()
+            w.name("photos").beginArray()
+            offset = 0
+            while (true) {
+                val page = db.photos().page(500, offset)
+                if (page.isEmpty()) break
+                for (p in page) {
+                    w.beginObject()
+                    w.name("c").value(p.chatId)
+                    w.name("m").value(p.messageId)
+                    w.name("cap").value(p.caption)
+                    w.name("w").value(p.width.toLong())
+                    w.name("h").value(p.height.toLong())
+                    w.name("s").value(p.sizeBytes)
+                    w.name("dt").value(p.date.toLong())
+                    w.name("k").value(p.searchKey)
+                    p.miniThumb?.let { w.name("th").value(Base64.encodeToString(it, Base64.NO_WRAP)) }
+                    w.endObject()
+                }
+                offset += page.size
+            }
+            w.endArray()
             w.endObject()
         }
         Result(channels.size, trackCount)
@@ -114,6 +135,7 @@ class BackupManager(
         var trackCount = 0
         var apiId = 0
         var apiHash = ""
+        var hasPhotos = false
         val input = context.contentResolver.openInputStream(uri) ?: error("Can't open that file")
         JsonReader(InputStreamReader(GZIPInputStream(input), Charsets.UTF_8)).use { r ->
             r.beginObject()
@@ -160,10 +182,28 @@ class BackupManager(
                         db.videos().upsertAll(batch)
                         r.endArray()
                     }
+                    "photos" -> {
+                        hasPhotos = true
+                        r.beginArray()
+                        val batch = ArrayList<PhotoEntity>(500)
+                        while (r.hasNext()) {
+                            batch.add(readPhoto(r))
+                            if (batch.size == 500) {
+                                db.photos().upsertAll(batch)
+                                batch.clear()
+                            }
+                        }
+                        db.photos().upsertAll(batch)
+                        r.endArray()
+                    }
                     else -> r.skipValue()
                 }
             }
             r.endObject()
+        }
+        // Backups from before photo support: finished channels still need their photo pass.
+        if (!hasPhotos) {
+            for (c in db.channels().all()) if (c.phase > 3) db.channels().upsert(c.copy(phase = 3, cursor = 0, processed = 0, phaseTotal = 0))
         }
         if (apiId != 0 && apiHash.isNotBlank() && !prefs.hasApiCredentials) {
             withContext(Dispatchers.Main) { telegram.submitApiCredentials(apiId, apiHash) }
@@ -229,6 +269,28 @@ class BackupManager(
         }
         r.endObject()
         return VideoEntity(chatId, messageId, title, fileName, duration, width, height, size, date, thumb, key, pos, lw)
+    }
+
+    private fun readPhoto(r: JsonReader): PhotoEntity {
+        var chatId = 0L; var messageId = 0L; var caption = ""; var width = 0; var height = 0
+        var size = 0L; var date = 0; var key = ""; var thumb: ByteArray? = null
+        r.beginObject()
+        while (r.hasNext()) {
+            when (r.nextName()) {
+                "c" -> chatId = r.nextLong()
+                "m" -> messageId = r.nextLong()
+                "cap" -> caption = r.nextString()
+                "w" -> width = r.nextInt()
+                "h" -> height = r.nextInt()
+                "s" -> size = r.nextLong()
+                "dt" -> date = r.nextInt()
+                "k" -> key = r.nextString()
+                "th" -> thumb = Base64.decode(r.nextString(), Base64.NO_WRAP)
+                else -> r.skipValue()
+            }
+        }
+        r.endObject()
+        return PhotoEntity(chatId, messageId, caption, width, height, size, date, thumb, key)
     }
 
     private fun readTrack(r: JsonReader): TrackEntity {

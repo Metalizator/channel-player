@@ -16,6 +16,7 @@ enum class SaveTarget(val label: String) {
     Music("Music"),
     Gallery("Gallery"),
     Downloads("Downloads"),
+    Pictures("Pictures"),
 }
 
 /**
@@ -47,6 +48,7 @@ class MediaSaver(private val context: Context, private val telegram: Telegram) {
             SaveTarget.Music -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_MUSIC
             SaveTarget.Gallery -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_MOVIES
             SaveTarget.Downloads -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_DOWNLOADS
+            SaveTarget.Pictures -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) to Environment.DIRECTORY_PICTURES
         }
         val relative = "$dir/$FOLDER"
         val resolver = context.contentResolver
@@ -75,6 +77,7 @@ class MediaSaver(private val context: Context, private val telegram: Telegram) {
                 SaveTarget.Music -> Environment.DIRECTORY_MUSIC
                 SaveTarget.Gallery -> Environment.DIRECTORY_MOVIES
                 SaveTarget.Downloads -> Environment.DIRECTORY_DOWNLOADS
+                SaveTarget.Pictures -> Environment.DIRECTORY_PICTURES
             }
         )
         val dir = File(base, FOLDER).apply { mkdirs() }
@@ -108,6 +111,21 @@ class MediaSaver(private val context: Context, private val telegram: Telegram) {
             out.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
             MediaScannerConnection.scanFile(context, arrayOf(out.absolutePath), arrayOf("image/jpeg"), null)
             "Pictures/$FOLDER"
+        }
+    }
+
+    /** Copies a downloaded file into the app's share folder and returns a content URI other apps can read. */
+    suspend fun shareUri(chatId: Long, messageId: Long, name: String): android.net.Uri {
+        val tdFile = telegram.audioFile(chatId, messageId)
+        val local = if (tdFile.local.isDownloadingCompleted) tdFile
+        else tg { telegram.client.downloadFile(tdFile.id, 16, 0, 0, true) }
+        val source = File(local.local.path)
+        return withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "share").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }
+            val out = File(dir, safeName(name, source))
+            source.copyTo(out, overwrite = true)
+            androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.files", out)
         }
     }
 

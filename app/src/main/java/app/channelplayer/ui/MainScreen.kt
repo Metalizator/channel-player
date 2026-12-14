@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.animation.core.Animatable
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.remember
@@ -89,6 +90,7 @@ import java.text.NumberFormat
 fun MainScreen(vm: MainViewModel) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+    var photoViewerIndex by rememberSaveable { mutableIntStateOf(-1) }
     val now by vm.player.state.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -96,13 +98,24 @@ fun MainScreen(vm: MainViewModel) {
     // The position is also saved, so the lists reopen where you left them after a restart.
     val libraryListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val videosGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
+    val photosGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
     val tracks by vm.tracks.collectAsStateWithLifecycle()
     val videos by vm.videos.collectAsStateWithLifecycle()
+    val photos by vm.photos.collectAsStateWithLifecycle()
     RememberScroll(vm, "library", tracks.isNotEmpty(), { libraryListState.firstVisibleItemIndex to libraryListState.firstVisibleItemScrollOffset }) { i, o ->
         libraryListState.scrollToItem(i, o)
     }
     RememberScroll(vm, "videos", videos.isNotEmpty(), { videosGridState.firstVisibleItemIndex to videosGridState.firstVisibleItemScrollOffset }) { i, o ->
         videosGridState.scrollToItem(i, o)
+    }
+    RememberScroll(vm, "photos", photos.isNotEmpty(), { photosGridState.firstVisibleItemIndex to photosGridState.firstVisibleItemScrollOffset }) { i, o ->
+        photosGridState.scrollToItem(i, o)
+    }
+
+    if (photoViewerIndex >= 0) {
+        BackHandler { photoViewerIndex = -1 }
+        PhotoViewer(vm, photoViewerIndex, onClose = { photoViewerIndex = -1 })
+        return
     }
 
     if (nowPlayingOpen) {
@@ -120,8 +133,9 @@ fun MainScreen(vm: MainViewModel) {
                     else nowPlayingOpen = true
                 })
                 NavigationBar {
-                    NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.LibraryMusic, null) }, label = { Text("Library") })
+                    NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.LibraryMusic, null) }, label = { Text("Music") })
                     NavigationBarItem(tab == 3, { tab = 3 }, { Icon(Icons.Default.Movie, null) }, label = { Text("Videos") })
+                    NavigationBarItem(tab == 4, { tab = 4 }, { Icon(Icons.Default.Image, null) }, label = { Text("Photos") })
                     NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) }, label = { Text("Channels") })
                     NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
                 }
@@ -134,6 +148,7 @@ fun MainScreen(vm: MainViewModel) {
                 0 -> LibraryScreen(vm, libraryListState, onGoToChannels = { tab = 1 })
                 1 -> ChannelsScreen(vm)
                 3 -> VideosScreen(vm, videosGridState)
+                4 -> PhotosScreen(vm, photosGridState, onOpen = { photoViewerIndex = it })
                 else -> SettingsScreen(vm)
             }
         }
@@ -162,7 +177,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
         Surface(tonalElevation = 0.dp) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text("Library", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                    Text("Music", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                     Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 OutlinedTextField(
@@ -224,16 +239,18 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
 @Composable
 fun ScanProgress(ch: ChannelEntity) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        // Phases after music only add new kinds of media; the music list is already complete then.
         val what = when (ch.phase) {
-            0 -> "music posts"
-            1 -> "files"
-            else -> "videos"
+            0 -> "Scanning music"
+            1 -> "Scanning files"
+            2 -> "Adding videos (one-time)"
+            else -> "Adding photos (one-time)"
         }
         val fmt = NumberFormat.getInstance()
         Text(
-            "Scanning ${ch.title}: $what ${fmt.format(ch.processed)}" +
+            "$what in ${ch.title}: ${fmt.format(ch.processed)}" +
                 (if (ch.phaseTotal > 0) " of ${fmt.format(ch.phaseTotal)}" else "") +
-                " · ${fmt.format(ch.trackCount)} tracks found",
+                (if (ch.phase >= 2) " · music ready (${fmt.format(ch.trackCount)} tracks)" else " · ${fmt.format(ch.trackCount)} tracks found"),
             style = MaterialTheme.typography.bodySmall,
         )
         Spacer(Modifier.height(4.dp))

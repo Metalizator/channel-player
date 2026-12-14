@@ -28,6 +28,8 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.SeekBar
+import androidx.media3.common.C
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.WindowCompat
@@ -69,7 +71,14 @@ class VideoActivity : ComponentActivity() {
 
     private lateinit var playerView: PlayerView
     private lateinit var hud: TextView
-    private lateinit var topBar: View
+    private lateinit var panel: View
+    private lateinit var titleView: TextView
+    private lateinit var seekBar: SeekBar
+    private lateinit var timeView: TextView
+    private lateinit var playButton: TextView
+    private var seeking = false
+    private val autoHide = Runnable { hideControls() }
+    private val controlsVisible get() = panel.visibility == View.VISIBLE
     private lateinit var unlockButton: TextView
     private lateinit var countdown: TextView
     private val hideHud = Runnable { hud.visibility = View.GONE }
@@ -113,7 +122,9 @@ class VideoActivity : ComponentActivity() {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             updatePipParams()
             // As soon as the video starts, get the controls out of the way.
-            if (isPlaying) playerView.hideController()
+            if (isPlaying) hideControls() else showControls(autoHide = false)
+            if (::playButton.isInitialized) playButton.text = if (isPlaying) "\u23F8" else "\u25B6"
+            refreshTitle()
             if (isPlaying) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
@@ -133,6 +144,7 @@ class VideoActivity : ComponentActivity() {
             controller?.let { c ->
                 if (loopA >= 0 && loopB > loopA && c.currentPosition >= loopB) c.seekTo(loopA)
                 updateCountdown(c)
+                updateProgress()
             }
             handler.postDelayed(this, 200)
         }
@@ -151,20 +163,10 @@ class VideoActivity : ComponentActivity() {
         playerView = PlayerView(this).apply {
             setBackgroundColor(Color.BLACK)
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            setShowNextButton(true)
-            setShowPreviousButton(true)
-            setShowFastForwardButton(true)
-            setShowRewindButton(true)
-            setShowSubtitleButton(true)
-            // Controls only appear when you tap, and fade out quickly.
-            controllerAutoShow = false
-            controllerHideOnTouch = true
-            controllerShowTimeoutMs = 2000
+            // All controls live in our own panel at the bottom (see buildPanel).
+            useController = false
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             keepScreenOn = true
-            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
-                if (!locked) topBar.visibility = visibility
-            })
         }
         hud = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -182,12 +184,12 @@ class VideoActivity : ComponentActivity() {
             it.visibility = View.GONE
             flash("Won't play the next video")
         }.apply { visibility = View.GONE }
-        topBar = buildTopBar()
+        panel = buildPanel()
 
         val root = FrameLayout(this).apply {
             addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(hud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
-            addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+            addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
             addView(unlockButton, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(24) })
             addView(countdown, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(16), dp(96)) })
         }
@@ -231,54 +233,150 @@ class VideoActivity : ComponentActivity() {
     private lateinit var loopButton: TextView
     private lateinit var rotateButton: TextView
 
-    private fun buildTopBar(): View {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+    private fun button(label: String, sizeSp: Float = 15f, onClick: (TextView) -> Unit) = TextView(this).apply {
+        text = label
+        setTextColor(Color.WHITE)
+        textSize = sizeSp
+        gravity = Gravity.CENTER
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        setOnClickListener { onClick(this); showControls() }
+    }
+
+    /**
+     * The single control panel at the bottom: title, seek bar, playback buttons, and a row of tools
+     * you can scroll sideways. Tap the video to show or hide it.
+     */
+    private fun buildPanel(): View {
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xB0000000.toInt())
+            setPadding(dp(8), dp(6), dp(8), dp(10))
+            visibility = View.GONE
+            isClickable = true // taps on the panel don't fall through to the video
         }
-        fun add(label: String, onClick: (TextView) -> Unit): TextView {
-            val b = TextView(this).apply {
-                text = label
-                setTextColor(Color.WHITE)
-                textSize = 15f
-                setPadding(dp(12), dp(10), dp(12), dp(10))
-                setOnClickListener { onClick(this); playerView.showController() }
-            }
-            row.addView(b)
-            return b
+        titleView = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(8), 0, dp(8), dp(2))
         }
-        add("\u2304 Minimize") { minimize() }
-        add("\uD83D\uDD12 Lock") { setLocked(true) }
-        speedButton = add("1.0\u00D7") { chooseSpeed() }
-        sleepButton = add("\u23F2 Sleep") { chooseSleep() }
-        loopButton = add("\uD83D\uDD01 Loop") { cycleLoop() }
-        rotateButton = add("\u27F3 Auto") { cycleRotation() }
-        add("\u23EE 1 frame") { stepFrame(-1) }
-        add("1 frame \u23ED") { stepFrame(1) }
-        add("\uD83D\uDCF7 Screenshot") { screenshot() }
-        add("\u2B07 Gallery") { saveCurrent(app.channelplayer.data.SaveTarget.Gallery) }
-        add("\u2B07 Downloads") { saveCurrent(app.channelplayer.data.SaveTarget.Downloads) }
+        column.addView(titleView)
+
+        val seekRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        seekBar = SeekBar(this).apply {
+            max = 1000
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar, progress: Int, fromUser: Boolean) {
+                    if (fromUser) {
+                        val d = controller?.duration?.takeIf { it > 0 } ?: return
+                        timeView.text = "${formatDuration(d * progress / 1000)} / ${formatDuration(d)}"
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar) { seeking = true; handler.removeCallbacks(autoHide) }
+                override fun onStopTrackingTouch(sb: SeekBar) {
+                    seeking = false
+                    val d = controller?.duration?.takeIf { it > 0 } ?: return
+                    controller?.seekTo(d * sb.progress / 1000)
+                    showControls()
+                }
+            })
+        }
+        timeView = TextView(this).apply { setTextColor(Color.WHITE); textSize = 13f; setPadding(dp(4), 0, dp(8), 0) }
+        seekRow.addView(seekBar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        seekRow.addView(timeView)
+        column.addView(seekRow)
+
+        val main = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        main.addView(button("\u23EE", 22f) { controller?.let { if (it.hasPreviousMediaItem()) it.seekToPreviousMediaItem() else it.seekTo(0) } })
+        main.addView(button("\u21BA 10", 18f) { connection.seekBy(-10_000) })
+        playButton = button("\u25B6", 30f) { connection.playPause() }
+        main.addView(playButton)
+        main.addView(button("10 \u21BB", 18f) { connection.seekBy(10_000) })
+        main.addView(button("\u23ED", 22f) { controller?.let { if (it.hasNextMediaItem()) it.seekToNextMediaItem() } })
+        column.addView(main)
+
+        val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        fun tool(label: String, onClick: (TextView) -> Unit) = button(label, 14f, onClick).also { tools.addView(it) }
+        tool("\u2304 Minimize") { minimize() }
+        tool("\uD83D\uDD12 Lock") { setLocked(true) }
+        speedButton = tool("1.0\u00D7") { chooseSpeed() }
+        sleepButton = tool("\u23F2 Sleep") { chooseSleep() }
+        loopButton = tool("\uD83D\uDD01 Loop") { cycleLoop() }
+        rotateButton = tool("\u27F3 Auto") { cycleRotation() }
+        tool("\u2922 Fit/Fill") { toggleFill() }
+        tool("CC Subtitles") { chooseTrack(C.TRACK_TYPE_TEXT, "Subtitles") }
+        tool("\u266B Audio track") { chooseTrack(C.TRACK_TYPE_AUDIO, "Audio track") }
+        tool("\u23EE 1 frame") { stepFrame(-1) }
+        tool("1 frame \u23ED") { stepFrame(1) }
+        tool("\uD83D\uDCF7 Screenshot") { screenshot() }
+        tool("\u2B07 Gallery") { saveCurrent(app.channelplayer.data.SaveTarget.Gallery) }
+        tool("\u2B07 Downloads") { saveCurrent(app.channelplayer.data.SaveTarget.Downloads) }
+        column.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tools)
+        })
+
         lifecycleScope.launch {
             connection.sleep.collect { sleepButton.text = if (it == null) "\u23F2 Sleep" else "\u23F2 $it" }
         }
-        return HorizontalScrollView(this).apply {
-            setBackgroundColor(0x88000000.toInt())
-            isHorizontalScrollBarEnabled = false
-            addView(row)
-            visibility = View.GONE
+        return column
+    }
+
+    private fun showControls(autoHide: Boolean = true) {
+        if (locked || isInPictureInPictureMode) return
+        panel.visibility = View.VISIBLE
+        refreshTitle()
+        updateProgress()
+        handler.removeCallbacks(this.autoHide)
+        if (autoHide && controller?.isPlaying == true) handler.postDelayed(this.autoHide, 2500)
+    }
+
+    private fun hideControls() {
+        handler.removeCallbacks(autoHide)
+        if (!seeking) panel.visibility = View.GONE
+    }
+
+    private fun refreshTitle() {
+        if (::titleView.isInitialized) titleView.text = controller?.mediaMetadata?.title ?: ""
+    }
+
+    private fun updateProgress() {
+        val c = controller ?: return
+        if (seeking || !controlsVisible) return
+        val d = c.duration
+        if (d > 0) {
+            seekBar.progress = (c.currentPosition * 1000 / d).toInt()
+            seekBar.secondaryProgress = (c.bufferedPosition * 1000 / d).toInt()
+            timeView.text = "${formatDuration(c.currentPosition)} / ${formatDuration(d)}"
         }
+        playButton.text = if (c.isPlaying) "\u23F8" else "\u25B6"
+    }
+
+    private fun toggleFill() {
+        val fill = playerView.resizeMode != AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        playerView.resizeMode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        flash(if (fill) "Fill screen" else "Fit to screen")
+    }
+
+    private fun chooseTrack(type: Int, title: String) {
+        val c = controller ?: return
+        val available = c.currentTracks.groups.any { it.type == type }
+        if (!available) { flash(if (type == C.TRACK_TYPE_TEXT) "This video has no subtitles" else "Only one audio track"); return }
+        androidx.media3.ui.TrackSelectionDialogBuilder(this, title, c, type)
+            .setAllowAdaptiveSelections(false)
+            .build()
+            .show()
     }
 
     private fun setLocked(on: Boolean) {
         locked = on
-        playerView.useController = !on
         if (on) {
-            playerView.hideController()
-            topBar.visibility = View.GONE
+            hideControls()
             flash("Screen locked")
         } else {
             unlockButton.visibility = View.GONE
-            playerView.showController()
+            showControls()
             flash("Unlocked")
         }
     }
@@ -434,7 +532,7 @@ class VideoActivity : ComponentActivity() {
                 if (locked) {
                     unlockButton.visibility = View.VISIBLE
                     handler.postDelayed({ unlockButton.visibility = View.GONE }, 3000)
-                } else if (playerView.isControllerFullyVisible) playerView.hideController() else playerView.showController()
+                } else if (controlsVisible) hideControls() else showControls()
                 return true
             }
 
@@ -450,7 +548,7 @@ class VideoActivity : ComponentActivity() {
                 if (locked || drag != Drag.None) return
                 val c = controller ?: return
                 playerView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                playerView.hideController()
+                hideControls()
                 if (e.x > playerView.width * 0.8f) {
                     // Hold near the right edge: play at 2x while the finger stays down.
                     boosting = true
@@ -632,8 +730,7 @@ class VideoActivity : ComponentActivity() {
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        playerView.useController = !isInPictureInPictureMode && !locked
-        if (isInPictureInPictureMode) topBar.visibility = View.GONE
+        if (isInPictureInPictureMode) hideControls()
         if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             // The small window was closed: stop, keeping the position.
             connection.pause()

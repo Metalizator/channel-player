@@ -61,7 +61,7 @@ data class ChannelEntity(
     @PrimaryKey val chatId: Long,
     val title: String,
     val isChannel: Boolean,
-    /** Scan phase: 0 = music files, 1 = documents (audio or video files), 2 = videos, 3 = done. */
+    /** Scan phase: 0 = music, 1 = documents (audio, video or image files), 2 = videos, 3 = photos, 4 = done. */
     val phase: Int = 0,
     /** Where the history scan continues from (0 = from the newest post). */
     val cursor: Long = 0,
@@ -76,7 +76,7 @@ data class ChannelEntity(
     val scanComplete: Boolean get() = phase >= LAST_PHASE
 
     companion object {
-        const val LAST_PHASE = 3
+        const val LAST_PHASE = 4
     }
 }
 
@@ -174,6 +174,64 @@ interface PositionDao {
     suspend fun clear(mediaId: String)
 }
 
+/** One photo (or image file) posted in one of the user's channels. */
+@Entity(
+    tableName = "photos",
+    primaryKeys = ["chatId", "messageId"],
+    indices = [Index("chatId"), Index("date")],
+)
+class PhotoEntity(
+    val chatId: Long,
+    val messageId: Long,
+    val caption: String,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+    val date: Int,
+    val miniThumb: ByteArray?,
+    val searchKey: String,
+)
+
+data class PhotoRow(
+    val chatId: Long,
+    val messageId: Long,
+    val caption: String,
+    val width: Int,
+    val height: Int,
+    val sizeBytes: Long,
+    val date: Int,
+) {
+    val key: String get() = "$chatId:$messageId"
+}
+
+@Dao
+interface PhotoDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(photos: List<PhotoEntity>)
+
+    @Query("DELETE FROM photos WHERE chatId = :chatId AND messageId IN (:ids)")
+    suspend fun delete(chatId: Long, ids: List<Long>)
+
+    @Query("DELETE FROM photos WHERE chatId = :chatId")
+    suspend fun deleteChat(chatId: Long)
+
+    @Query(
+        "SELECT chatId, messageId, caption, width, height, sizeBytes, date FROM photos " +
+            "WHERE (:chatId = 0 OR chatId = :chatId) AND searchKey LIKE '%' || :query || '%' " +
+            "ORDER BY date DESC, messageId DESC"
+    )
+    fun search(query: String, chatId: Long = 0): Flow<List<PhotoRow>>
+
+    @Query("SELECT miniThumb FROM photos WHERE chatId = :chatId AND messageId = :messageId")
+    suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray?
+
+    @Query("SELECT * FROM photos ORDER BY chatId, messageId LIMIT :limit OFFSET :offset")
+    suspend fun page(limit: Int, offset: Int): List<PhotoEntity>
+
+    @Query("SELECT chatId, COUNT(*) AS count FROM photos GROUP BY chatId")
+    fun countsByChat(): Flow<List<ChatCount>>
+}
+
 data class ChatCount(val chatId: Long, val count: Int)
 
 @Dao
@@ -241,8 +299,8 @@ interface ChannelDao {
 }
 
 @Database(
-    entities = [TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class],
-    version = 3,
+    entities = [TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class, PhotoEntity::class],
+    version = 4,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -250,6 +308,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun channels(): ChannelDao
     abstract fun videos(): VideoDao
     abstract fun positions(): PositionDao
+    abstract fun photos(): PhotoDao
 
     companion object {
         /** Adds the videos table. Channels that finished scanning continue with the new video phase. */
@@ -277,9 +336,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds the photos table. Finished channels continue with a one-time photo pass. */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `photos` (`chatId` INTEGER NOT NULL, `messageId` INTEGER NOT NULL, " +
+                        "`caption` TEXT NOT NULL, `width` INTEGER NOT NULL, `height` INTEGER NOT NULL, " +
+                        "`sizeBytes` INTEGER NOT NULL, `date` INTEGER NOT NULL, `miniThumb` BLOB, " +
+                        "`searchKey` TEXT NOT NULL, PRIMARY KEY(`chatId`, `messageId`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_photos_chatId` ON `photos` (`chatId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_photos_date` ON `photos` (`date`)")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

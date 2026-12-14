@@ -5,6 +5,7 @@ import dev.g000sha256.tdl.dto.SearchMessagesFilter
 import dev.g000sha256.tdl.dto.SearchMessagesFilterAudio
 import dev.g000sha256.tdl.dto.SearchMessagesFilterDocument
 import dev.g000sha256.tdl.dto.SearchMessagesFilterVideo
+import dev.g000sha256.tdl.dto.SearchMessagesFilterPhoto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -33,6 +34,7 @@ class LibraryRepository(
     private val tracks = db.tracks()
     private val channels = db.channels()
     private val videos = db.videos()
+    private val photos = db.photos()
     private val client get() = telegram.client
 
     val channelsFlow = channels.observeAll()
@@ -78,6 +80,7 @@ class LibraryRepository(
         channels.delete(chatId)
         tracks.deleteChat(chatId)
         videos.deleteChat(chatId)
+        photos.deleteChat(chatId)
     }
 
     /** Forgets what was indexed for a channel and scans it again from scratch. */
@@ -117,7 +120,8 @@ class LibraryRepository(
     private fun filterFor(phase: Int): SearchMessagesFilter = when (phase) {
         0 -> SearchMessagesFilterAudio()
         1 -> SearchMessagesFilterDocument()
-        else -> SearchMessagesFilterVideo()
+        2 -> SearchMessagesFilterVideo()
+        else -> SearchMessagesFilterPhoto()
     }
 
     /** Saves the audio and video posts among [messages]. */
@@ -127,6 +131,8 @@ class LibraryRepository(
         // Insert-or-ignore keeps the saved watch position of videos we already know.
         val v = messages.mapNotNull { Telegram.toVideo(it) }
         if (v.isNotEmpty()) videos.insertNew(v)
+        val p = messages.mapNotNull { Telegram.toPhoto(it) }
+        if (p.isNotEmpty()) photos.upsertAll(p)
     }
 
     /** Walks the history of one channel from where it last stopped. Progress is saved after every page. */
@@ -198,7 +204,7 @@ class LibraryRepository(
             client.newMessageUpdates.collect { update ->
                 val m = update.message
                 val ch = channels.get(m.chatId) ?: return@collect
-                if (Telegram.toTrack(m) == null && Telegram.toVideo(m) == null) return@collect
+                if (Telegram.toTrack(m) == null && Telegram.toVideo(m) == null && Telegram.toPhoto(m) == null) return@collect
                 store(listOf(m))
                 channels.upsert(ch.copy(newestSeenId = maxOf(ch.newestSeenId, m.id), trackCount = tracks.countFor(m.chatId)))
             }
@@ -209,6 +215,7 @@ class LibraryRepository(
                 val ch = channels.get(update.chatId) ?: return@collect
                 tracks.delete(update.chatId, update.messageIds.toList())
                 videos.delete(update.chatId, update.messageIds.toList())
+                photos.delete(update.chatId, update.messageIds.toList())
                 channels.upsert(ch.copy(trackCount = tracks.countFor(update.chatId)))
             }
         }

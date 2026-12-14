@@ -50,6 +50,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val videos: StateFlow<List<VideoRow>> = combine(videoQuery.debounce(150), channelFilter) { q, ch -> q to ch }
         .flatMapLatest { (q, ch) -> c.db.videos().search(q.trim().lowercase(), ch) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val photoQuery = MutableStateFlow("")
+    val photos: StateFlow<List<app.channelplayer.data.PhotoRow>> = combine(photoQuery.debounce(150), channelFilter) { q, ch -> q to ch }
+        .flatMapLatest { (q, ch) -> c.db.photos().search(q.trim().lowercase(), ch) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val photoCounts: StateFlow<Map<Long, Int>> = c.db.photos().countsByChat()
+        .map { list -> list.associate { it.chatId to it.count } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    suspend fun photoMiniThumb(chatId: Long, messageId: Long): ByteArray? = c.db.photos().miniThumb(chatId, messageId)
+    suspend fun photoPath(chatId: Long, messageId: Long, full: Boolean): String? = telegram.photoPath(chatId, messageId, full)
+
+    fun savePhoto(p: app.channelplayer.data.PhotoRow) =
+        save(p.chatId, p.messageId, SaveTarget.Pictures, "Photo ${p.chatId.toString().takeLast(4)}-${p.messageId shr 20}")
+
+    /** Opens Android's share sheet for a photo, video or track. */
+    fun share(context: android.content.Context, chatId: Long, messageId: Long, name: String, mime: String) = viewModelScope.launch {
+        try {
+            val uri = c.saver.shareUri(chatId, messageId, name)
+            val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType(mime)
+                .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            context.startActivity(android.content.Intent.createChooser(send, "Share"))
+        } catch (e: Exception) {
+            toast.value = "Couldn't share: ${e.message}"
+        }
+    }
+
+    /** Opens the original post in Telegram. */
+    fun openInTelegram(context: android.content.Context, chatId: Long, messageId: Long) {
+        // Channel chat ids are -100<id>; server message ids are TDLib ids shifted right by 20 bits.
+        val channel = chatId.toString().removePrefix("-100")
+        val uri = android.net.Uri.parse("https://t.me/c/$channel/${messageId shr 20}")
+        try {
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
+        } catch (e: Exception) {
+            toast.value = "Telegram isn't installed"
+        }
+    }
+
     val videoCounts: StateFlow<Map<Long, Int>> = c.db.videos().countsByChat()
         .map { list -> list.associate { it.chatId to it.count } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())

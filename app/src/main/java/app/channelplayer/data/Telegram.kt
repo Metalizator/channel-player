@@ -26,6 +26,7 @@ import dev.g000sha256.tdl.dto.Message
 import dev.g000sha256.tdl.dto.MessageAudio
 import dev.g000sha256.tdl.dto.MessageDocument
 import dev.g000sha256.tdl.dto.MessageVideo
+import dev.g000sha256.tdl.dto.MessagePhoto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -195,7 +196,17 @@ class Telegram(
     /** Finds the audio or video file of a post, fetching the post again so the file reference is always current. */
     suspend fun audioFile(chatId: Long, messageId: Long): File {
         val message = tg { client.getMessage(chatId, messageId) }
-        return audioFileOf(message) ?: videoFileOf(message) ?: throw IOException("Post $messageId no longer contains audio or video")
+        return audioFileOf(message) ?: videoFileOf(message) ?: photoFileOf(message, full = true)
+            ?: throw IOException("Post $messageId no longer contains a media file")
+    }
+
+    /** Downloads a photo (small for the grid, or full size for the viewer) and returns its local path. */
+    suspend fun photoPath(chatId: Long, messageId: Long, full: Boolean): String? {
+        val message = (client.getMessage(chatId, messageId) as? TdlResult.Success)?.result ?: return null
+        val file = photoFileOf(message, full) ?: return null
+        if (file.local.isDownloadingCompleted && file.local.path.isNotBlank()) return file.local.path
+        val f = (client.downloadFile(file.id, if (full) 24 else 6, 0, 0, true) as? TdlResult.Success)?.result ?: return null
+        return f.local.path.takeIf { f.local.isDownloadingCompleted && it.isNotBlank() }
     }
 
     /** Downloads a video's preview picture and returns its local path. */
@@ -263,6 +274,47 @@ class Telegram(
             is MessageAudio -> c.audio.audio
             is MessageDocument -> if (isAudioDocument(c.document.mimeType, c.document.fileName)) c.document.document else null
             else -> null
+        }
+
+        private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "heif", "bmp")
+
+        fun isImageDocument(mimeType: String, fileName: String): Boolean =
+            mimeType.startsWith("image/") || fileName.substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
+
+        /** The photo's file: a small size (about 320 px) for grids, or the largest for viewing. */
+        fun photoFileOf(message: Message, full: Boolean): File? = when (val c = message.content) {
+            is MessagePhoto -> {
+                val sizes = c.photo.sizes.sortedBy { it.width }
+                (if (full) sizes.lastOrNull() else sizes.firstOrNull { it.width >= 300 } ?: sizes.lastOrNull())?.photo
+            }
+            is MessageDocument -> if (isImageDocument(c.document.mimeType, c.document.fileName)) {
+                if (full) c.document.document else c.document.thumbnail?.file ?: c.document.document
+            } else null
+            else -> null
+        }
+
+        fun toPhoto(message: Message): PhotoEntity? {
+            val c = message.content
+            return when (c) {
+                is MessagePhoto -> {
+                    val big = c.photo.sizes.maxByOrNull { it.width }
+                    PhotoEntity(
+                        message.chatId, message.id, c.caption.text, big?.width ?: 0, big?.height ?: 0,
+                        big?.photo?.let { it.size.takeIf { s -> s > 0 } ?: it.expectedSize } ?: 0,
+                        message.date, c.photo.minithumbnail?.data, c.caption.text.lowercase().take(500),
+                    )
+                }
+                is MessageDocument -> {
+                    val d = c.document
+                    if (!isImageDocument(d.mimeType, d.fileName)) return null
+                    PhotoEntity(
+                        message.chatId, message.id, c.caption.text.ifBlank { d.fileName }, 0, 0,
+                        d.document.size.takeIf { it > 0 } ?: d.document.expectedSize,
+                        message.date, d.minithumbnail?.data, (c.caption.text + " " + d.fileName).lowercase().take(500),
+                    )
+                }
+                else -> null
+            }
         }
 
         private val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp", "avi", "ts")
