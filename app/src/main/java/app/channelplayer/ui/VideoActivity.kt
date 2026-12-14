@@ -112,6 +112,8 @@ class VideoActivity : ComponentActivity() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             updatePipParams()
+            // As soon as the video starts, get the controls out of the way.
+            if (isPlaying) playerView.hideController()
             if (isPlaying) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
@@ -154,7 +156,11 @@ class VideoActivity : ComponentActivity() {
             setShowFastForwardButton(true)
             setShowRewindButton(true)
             setShowSubtitleButton(true)
-            controllerShowTimeoutMs = 3500
+            // Controls only appear when you tap, and fade out quickly.
+            controllerAutoShow = false
+            controllerHideOnTouch = true
+            controllerShowTimeoutMs = 2000
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             keepScreenOn = true
             setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
                 if (!locked) topBar.visibility = visibility
