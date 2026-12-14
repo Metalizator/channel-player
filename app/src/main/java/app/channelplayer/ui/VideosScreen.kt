@@ -61,7 +61,7 @@ import kotlinx.coroutines.withContext
 import java.text.NumberFormat
 
 @Composable
-fun VideosScreen(vm: MainViewModel) {
+fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.grid.LazyGridState) {
     val videos by vm.videos.collectAsStateWithLifecycle()
     val resume by vm.continueWatching.collectAsStateWithLifecycle()
     val query by vm.videoQuery.collectAsStateWithLifecycle()
@@ -113,6 +113,7 @@ fun VideosScreen(vm: MainViewModel) {
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = Modifier.fillMaxSize(),
+        state = gridState,
     ) {
         if (resume.isNotEmpty() && query.isBlank()) {
             item(span = { GridItemSpan(maxLineSpan) }) {
@@ -120,7 +121,7 @@ fun VideosScreen(vm: MainViewModel) {
                     Text("Continue watching", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(resume, key = { "r" + it.key }) { v -> VideoCard(vm, v, Modifier.width(200.dp)) }
+                        items(resume, key = { "r" + it.key }) { v -> VideoCard(vm, v, resume, Modifier.width(200.dp)) }
                     }
                 }
             }
@@ -134,7 +135,7 @@ fun VideosScreen(vm: MainViewModel) {
                 )
             }
         }
-        items(videos, key = { it.key }) { v -> VideoCard(vm, v, Modifier) }
+        items(videos, key = { it.key }) { v -> VideoCard(vm, v, videos, Modifier) }
         item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(72.dp)) }
     }
     }
@@ -142,7 +143,7 @@ fun VideosScreen(vm: MainViewModel) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun VideoCard(vm: MainViewModel, v: VideoRow, modifier: Modifier) {
+private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modifier: Modifier) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val thumb by produceState<ImageBitmap?>(null, v.key) {
@@ -155,7 +156,7 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, modifier: Modifier) {
         }
     }
     Box(modifier) {
-        Column(Modifier.combinedClickable(onClick = { vm.openVideo(context, v) }, onLongClick = { menu = true })) {
+        Column(Modifier.combinedClickable(onClick = { vm.openVideo(context, v, list) }, onLongClick = { menu = true })) {
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -192,7 +193,7 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, modifier: Modifier) {
             Text(v.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
         }
         DropdownMenu(menu, { menu = false }) {
-            DropdownMenuItem(text = { Text("Play") }, onClick = { menu = false; vm.openVideo(context, v) })
+            DropdownMenuItem(text = { Text("Play") }, onClick = { menu = false; vm.openVideo(context, v, list) })
             DropdownMenuItem(text = { Text("Play sound only (like a song)") }, onClick = { menu = false; vm.playVideoAudioOnly(v) })
             DropdownMenuItem(text = { Text("Preload (download now)") }, onClick = { menu = false; vm.preloadVideo(v) })
             DropdownMenuItem(text = { Text("Save to Gallery") }, onClick = { menu = false; vm.saveVideo(v, SaveTarget.Gallery) })

@@ -8,9 +8,14 @@ import android.os.Bundle
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.Gravity
+import android.view.HapticFeedbackConstants
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import kotlin.math.abs
 import android.view.ScaleGestureDetector
 import android.view.WindowManager
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.WindowCompat
@@ -40,6 +45,21 @@ import app.channelplayer.playback.isVideoKey
 class VideoActivity : ComponentActivity() {
 
     private lateinit var playerView: PlayerView
+    private lateinit var overlay: TextView
+    private val hideOverlay = Runnable { overlay.visibility = View.GONE }
+
+    // Hold-and-drag scrubbing
+    private var scrubbing = false
+    private var scrubStartX = 0f
+    private var scrubStartPos = 0L
+    private var scrubTarget = 0L
+
+    private fun flash(text: String, durationMs: Long = 700) {
+        overlay.removeCallbacks(hideOverlay)
+        overlay.text = text
+        overlay.visibility = View.VISIBLE
+        if (durationMs > 0) overlay.postDelayed(hideOverlay, durationMs)
+    }
     private var controller: MediaController? = null
     private var aspect = Rational(16, 9)
 
@@ -77,14 +97,27 @@ class VideoActivity : ComponentActivity() {
         playerView = PlayerView(this).apply {
             setBackgroundColor(Color.BLACK)
             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-            setShowNextButton(false)
-            setShowPreviousButton(false)
+            setShowNextButton(true)
+            setShowPreviousButton(true)
             setShowFastForwardButton(true)
             setShowRewindButton(true)
             controllerShowTimeoutMs = 3000
             keepScreenOn = true
         }
-        setContentView(playerView)
+        overlay = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 26f
+            setShadowLayer(8f, 0f, 0f, Color.BLACK)
+            setBackgroundColor(0x99000000.toInt())
+            setPadding(48, 24, 48, 24)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        val root = FrameLayout(this).apply {
+            addView(playerView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+            addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+        }
+        setContentView(root)
         installGestures()
 
         connection.whenConnected { c ->
@@ -105,7 +138,13 @@ class VideoActivity : ComponentActivity() {
         })
     }
 
-    /** Double-tap the left or right side to jump 10 seconds; single tap shows or hides the controls. */
+    /**
+     * - Single tap: show or hide the controls.
+     * - Double-tap the left or right side: jump 10 seconds back or forward.
+     * - Quick swipe left / right: next / previous video.
+     * - Hold, then drag left or right: scrub through the video; let go to jump there.
+     * - Pinch out / in: fill the screen / fit the whole picture.
+     */
     private fun installGestures() {
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent) = true
@@ -118,10 +157,36 @@ class VideoActivity : ComponentActivity() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 val forward = e.x > playerView.width / 2f
                 connection.seekBy(if (forward) 10_000 else -10_000)
-                Toast.makeText(this@VideoActivity, if (forward) "+10 s" else "−10 s", Toast.LENGTH_SHORT).show()
+                flash(if (forward) "+10 s" else "−10 s")
+                return true
+            }
+
+            override fun onLongPress(e: MotionEvent) {
+                val c = controller ?: return
+                scrubbing = true
+                scrubStartX = e.x
+                scrubStartPos = c.currentPosition
+                scrubTarget = scrubStartPos
+                playerView.hideController()
+                playerView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                flash(formatDuration(scrubStartPos) + "\nDrag left or right", 0)
+            }
+
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
+                if (scrubbing || e1 == null) return false
+                val dx = e2.x - e1.x
+                val dy = e2.y - e1.y
+                if (abs(dx) < playerView.width * 0.2f || abs(dx) < abs(dy) * 1.5f || abs(velocityX) < 1000f) return false
+                val c = controller ?: return false
+                if (dx < 0) {
+                    if (c.hasNextMediaItem()) { c.seekToNextMediaItem(); flash("Next video") } else flash("Last video")
+                } else {
+                    if (c.hasPreviousMediaItem()) { c.seekToPreviousMediaItem(); flash("Previous video") } else flash("First video")
+                }
                 return true
             }
         })
+
         // Pinch out to fill the whole screen (cropping the edges), pinch in to see the whole picture.
         val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             private var total = 1f
@@ -144,16 +209,40 @@ class VideoActivity : ComponentActivity() {
                 val mode = if (fill) AspectRatioFrameLayout.RESIZE_MODE_ZOOM else AspectRatioFrameLayout.RESIZE_MODE_FIT
                 if (playerView.resizeMode != mode) {
                     playerView.resizeMode = mode
-                    Toast.makeText(this@VideoActivity, if (fill) "Fill screen" else "Fit to screen", Toast.LENGTH_SHORT).show()
+                    flash(if (fill) "Fill screen" else "Fit to screen")
                 }
             }
         })
+
         playerView.setOnTouchListener { v, event ->
+            if (scrubbing) {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> updateScrub(event.x)
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        scrubbing = false
+                        controller?.seekTo(scrubTarget)
+                        flash(formatDuration(scrubTarget))
+                    }
+                }
+                return@setOnTouchListener true
+            }
             scaleDetector.onTouchEvent(event)
             if (!scaleDetector.isInProgress && event.pointerCount == 1) detector.onTouchEvent(event)
             if (event.action == MotionEvent.ACTION_UP) v.performClick()
             true
         }
+    }
+
+    /** Dragging across the whole screen width moves up to 3 minutes (less for short videos). */
+    private fun updateScrub(x: Float) {
+        val c = controller ?: return
+        val duration = c.duration.takeIf { it > 0 } ?: return
+        val span = minOf(duration, 180_000L)
+        val delta = ((x - scrubStartX) / playerView.width * span).toLong()
+        scrubTarget = (scrubStartPos + delta).coerceIn(0L, duration - 1000)
+        val diff = scrubTarget - scrubStartPos
+        val sign = if (diff >= 0) "+" else "−"
+        flash("${formatDuration(scrubTarget)} / ${formatDuration(duration)}\n$sign${formatDuration(abs(diff))}", 0)
     }
 
     private fun Rational.coerceForPip(): Rational {

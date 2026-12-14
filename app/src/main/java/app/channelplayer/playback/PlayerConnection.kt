@@ -171,12 +171,19 @@ class PlayerConnection(context: Context) {
     fun whenConnected(block: (MediaController) -> Unit) = withController(block)
 
     /** Plays a video, resuming where the user stopped unless that was at the very end. */
-    fun playVideo(video: VideoRow, audioOnly: Boolean = false) = withController { c ->
+    fun playVideo(video: VideoRow, audioOnly: Boolean = false) = playVideos(listOf(video), 0, audioOnly)
+
+    /**
+     * Plays [videos] as a queue starting at [index], so swiping in the player moves to the next or
+     * previous one. Each video continues where it was stopped.
+     */
+    fun playVideos(videos: List<VideoRow>, index: Int, audioOnly: Boolean = false) = withController { c ->
+        val video = videos[index]
         val durationMs = video.durationSec * 1000L
         val resumeAt = video.positionMs.takeIf { it > 5_000 && (durationMs == 0L || it < durationMs - 15_000) } ?: 0L
         setVideoEnabled(!audioOnly)
         c.shuffleModeEnabled = false
-        c.setMediaItem(video.toMediaItem(), resumeAt)
+        c.setMediaItems(videos.map { it.toMediaItem() }, index, resumeAt)
         c.prepare()
         c.play()
     }

@@ -154,6 +154,26 @@ data class VideoRow(
     val progress: Float get() = if (durationSec > 0) (positionMs / 1000f / durationSec).coerceIn(0f, 1f) else 0f
 }
 
+/** Where the user stopped in a long audio track (mixes, podcasts). Videos keep theirs in [VideoEntity]. */
+@Entity(tableName = "positions")
+class PositionEntity(
+    @PrimaryKey val mediaId: String,
+    val positionMs: Long,
+    val updated: Long,
+)
+
+@Dao
+interface PositionDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun save(p: PositionEntity)
+
+    @Query("SELECT positionMs FROM positions WHERE mediaId = :mediaId")
+    suspend fun get(mediaId: String): Long?
+
+    @Query("DELETE FROM positions WHERE mediaId = :mediaId")
+    suspend fun clear(mediaId: String)
+}
+
 data class ChatCount(val chatId: Long, val count: Int)
 
 @Dao
@@ -220,11 +240,16 @@ interface ChannelDao {
     suspend fun delete(chatId: Long)
 }
 
-@Database(entities = [TrackEntity::class, ChannelEntity::class, VideoEntity::class], version = 2, exportSchema = true)
+@Database(
+    entities = [TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class],
+    version = 3,
+    exportSchema = true,
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun tracks(): TrackDao
     abstract fun channels(): ChannelDao
     abstract fun videos(): VideoDao
+    abstract fun positions(): PositionDao
 
     companion object {
         /** Adds the videos table. Channels that finished scanning continue with the new video phase. */
@@ -243,9 +268,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `positions` (`mediaId` TEXT NOT NULL, `positionMs` INTEGER NOT NULL, " +
+                        "`updated` INTEGER NOT NULL, PRIMARY KEY(`mediaId`))"
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

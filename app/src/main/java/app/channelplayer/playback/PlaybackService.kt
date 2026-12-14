@@ -12,6 +12,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import app.channelplayer.container
+import app.channelplayer.data.PositionEntity
 import app.channelplayer.ui.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,15 +33,44 @@ class PlaybackService : MediaSessionService() {
     private var tracksSinceTrim = 0
     private var positionSaver: Job? = null
 
+    /**
+     * Remembers where playback stopped: for every video, and for audio longer than 10 minutes
+     * (mixes, podcasts). Short songs always start from the beginning.
+     */
     private fun saveVideoPosition(item: MediaItem?, positionMs: Long, durationMs: Long) {
         val extras = item?.mediaMetadata?.extras ?: return
-        if (!extras.getBoolean("isVideo")) return
         val chatId = extras.getLong("chatId")
         val messageId = extras.getLong("messageId")
-        // Watching to the end starts the video from the beginning next time.
-        val pos = if (durationMs != C.TIME_UNSET && durationMs > 0 && positionMs > durationMs - 15_000) 0L else positionMs
+        val known = durationMs != C.TIME_UNSET && durationMs > 0
+        // Finishing starts it from the beginning next time.
+        val pos = if (known && positionMs > durationMs - 15_000) 0L else positionMs
         val container = application.container
-        container.scope.launch { container.db.videos().savePosition(chatId, messageId, pos) }
+        if (extras.getBoolean("isVideo")) {
+            container.scope.launch { container.db.videos().savePosition(chatId, messageId, pos) }
+        } else if (known && durationMs >= LONG_AUDIO_MS || durationMs == C.TIME_UNSET && pos == 0L) {
+            container.scope.launch {
+                if (pos == 0L) container.db.positions().clear(item.mediaId)
+                else container.db.positions().save(PositionEntity(item.mediaId, pos, System.currentTimeMillis()))
+            }
+        }
+    }
+
+    /** Continues a video or long track where the user stopped last time. */
+    private fun resumeSavedPosition(player: ExoPlayer, item: MediaItem) {
+        val extras = item.mediaMetadata.extras ?: return
+        val chatId = extras.getLong("chatId")
+        val messageId = extras.getLong("messageId")
+        val container = application.container
+        container.scope.launch {
+            val saved = if (extras.getBoolean("isVideo")) container.db.videos().position(chatId, messageId)
+            else container.db.positions().get(item.mediaId)
+            if (saved == null || saved < 5_000) return@launch
+            withContext(Dispatchers.Main) {
+                if (player.currentMediaItem?.mediaId == item.mediaId && player.currentPosition < 3_000) {
+                    player.seekTo(saved)
+                }
+            }
+        }
     }
 
     override fun onCreate() {
@@ -85,6 +115,11 @@ class PlaybackService : MediaSessionService() {
                 if (mediaItem != null) {
                     attachTelegramCover(player, mediaItem)
                     preloadUpcoming(player)
+                    if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
+                        reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+                    ) {
+                        resumeSavedPosition(player, mediaItem)
+                    }
                 }
             }
         })
@@ -141,6 +176,10 @@ class PlaybackService : MediaSessionService() {
         val count = container.prefs.preloadCount.value
         if (count <= 0) return
         container.preloader.preload(upcomingKeys(player, count))
+    }
+
+    companion object {
+        private const val LONG_AUDIO_MS = 10 * 60_000L
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session

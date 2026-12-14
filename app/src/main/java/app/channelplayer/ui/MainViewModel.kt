@@ -57,8 +57,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Opens the full-screen player; resumes the video if it's already the one playing. */
-    fun openVideo(context: android.content.Context, v: VideoRow) {
-        if (player.state.value.mediaId != "v:${v.key}") player.playVideo(v)
+    fun openVideo(context: android.content.Context, v: VideoRow, list: List<VideoRow> = listOf(v)) {
+        if (player.state.value.mediaId != "v:${v.key}") {
+            val index = list.indexOfFirst { it.key == v.key }
+            if (index >= 0) player.playVideos(list, index) else player.playVideo(v)
+        }
         context.startActivity(android.content.Intent(context, VideoActivity::class.java))
     }
 

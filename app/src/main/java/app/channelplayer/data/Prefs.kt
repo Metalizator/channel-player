@@ -59,5 +59,13 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("developer_mode", false)
         set(value) = sp.edit().putBoolean("developer_mode", value).apply()
 
+    /** Saved scroll position of a list, so it reopens where you left it. */
+    fun scrollPosition(list: String): Pair<Int, Int> =
+        sp.getInt("scroll_${list}_index", 0) to sp.getInt("scroll_${list}_offset", 0)
+
+    fun saveScrollPosition(list: String, index: Int, offset: Int) {
+        sp.edit().putInt("scroll_${list}_index", index).putInt("scroll_${list}_offset", offset).apply()
+    }
+
     fun clear() = sp.edit().clear().commit()
 }

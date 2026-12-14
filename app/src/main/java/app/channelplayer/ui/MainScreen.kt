@@ -14,6 +14,11 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import kotlinx.coroutines.flow.debounce
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -87,6 +92,19 @@ fun MainScreen(vm: MainViewModel) {
     val now by vm.player.state.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
 
+    // Lists live here, not inside each tab, so switching tabs keeps their scroll position.
+    // The position is also saved, so the lists reopen where you left them after a restart.
+    val libraryListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+    val videosGridState = rememberSaveable(saver = LazyGridState.Saver) { LazyGridState() }
+    val tracks by vm.tracks.collectAsStateWithLifecycle()
+    val videos by vm.videos.collectAsStateWithLifecycle()
+    RememberScroll(vm, "library", tracks.isNotEmpty(), { libraryListState.firstVisibleItemIndex to libraryListState.firstVisibleItemScrollOffset }) { i, o ->
+        libraryListState.scrollToItem(i, o)
+    }
+    RememberScroll(vm, "videos", videos.isNotEmpty(), { videosGridState.firstVisibleItemIndex to videosGridState.firstVisibleItemScrollOffset }) { i, o ->
+        videosGridState.scrollToItem(i, o)
+    }
+
     if (nowPlayingOpen) {
         BackHandler { nowPlayingOpen = false }
         NowPlayingScreen(vm, onClose = { nowPlayingOpen = false })
@@ -112,9 +130,9 @@ fun MainScreen(vm: MainViewModel) {
         Column(Modifier.padding(padding)) {
             UpdateBanner(vm)
             when (tab) {
-                0 -> LibraryScreen(vm, onGoToChannels = { tab = 1 })
+                0 -> LibraryScreen(vm, libraryListState, onGoToChannels = { tab = 1 })
                 1 -> ChannelsScreen(vm)
-                3 -> VideosScreen(vm)
+                3 -> VideosScreen(vm, videosGridState)
                 else -> SettingsScreen(vm)
             }
         }
@@ -122,7 +140,7 @@ fun MainScreen(vm: MainViewModel) {
 }
 
 @Composable
-private fun LibraryScreen(vm: MainViewModel, onGoToChannels: () -> Unit) {
+private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToChannels: () -> Unit) {
     val tracks by vm.tracks.collectAsStateWithLifecycle()
     val query by vm.query.collectAsStateWithLifecycle()
     val channels by vm.channels.collectAsStateWithLifecycle()
@@ -172,7 +190,7 @@ private fun LibraryScreen(vm: MainViewModel, onGoToChannels: () -> Unit) {
             }
         }
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
             items(channels.filter { !it.scanComplete }, key = { "scan" + it.chatId }) { ScanProgress(it) }
 
             if (channels.isEmpty()) {
@@ -395,5 +413,31 @@ private fun UpdateBanner(vm: MainViewModel) {
                 androidx.compose.material3.Button(onClick = { vm.installUpdate(update) }) { Text("Update") }
             }
         }
+    }
+}
+
+/** Restores a list's saved scroll position once its items have loaded, then keeps saving it. */
+@OptIn(kotlinx.coroutines.FlowPreview::class)
+@Composable
+private fun RememberScroll(
+    vm: MainViewModel,
+    name: String,
+    loaded: Boolean,
+    read: () -> Pair<Int, Int>,
+    restore: suspend (Int, Int) -> Unit,
+) {
+    var restored by rememberSaveable(name) { mutableStateOf(false) }
+    LaunchedEffect(loaded) {
+        if (loaded && !restored) {
+            val (i, o) = vm.prefs.scrollPosition(name)
+            if (i > 0 || o > 0) restore(i, o)
+            restored = true
+        }
+    }
+    LaunchedEffect(restored) {
+        if (!restored) return@LaunchedEffect
+        snapshotFlow { read() }
+            .debounce(400)
+            .collect { (i, o) -> vm.prefs.saveScrollPosition(name, i, o) }
     }
 }
