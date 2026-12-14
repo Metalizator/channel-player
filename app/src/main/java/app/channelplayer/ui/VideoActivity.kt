@@ -256,6 +256,8 @@ class VideoActivity : ComponentActivity() {
         add("\u23EE 1 frame") { stepFrame(-1) }
         add("1 frame \u23ED") { stepFrame(1) }
         add("\uD83D\uDCF7 Screenshot") { screenshot() }
+        add("\u2B07 Gallery") { saveCurrent(app.channelplayer.data.SaveTarget.Gallery) }
+        add("\u2B07 Downloads") { saveCurrent(app.channelplayer.data.SaveTarget.Downloads) }
         lifecycleScope.launch {
             connection.sleep.collect { sleepButton.text = if (it == null) "\u23F2 Sleep" else "\u23F2 $it" }
         }
@@ -374,6 +376,22 @@ class VideoActivity : ComponentActivity() {
                 }
             }
         }, handler)
+    }
+
+    /** Saves the video that's playing to the Gallery or Downloads. It keeps playing meanwhile. */
+    private fun saveCurrent(target: app.channelplayer.data.SaveTarget) {
+        val item = controller?.currentMediaItem ?: return
+        val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(item.mediaId)
+        val title = item.mediaMetadata.title?.toString() ?: "Video"
+        flash("Saving to ${target.label}\u2026", 1500)
+        lifecycleScope.launch {
+            try {
+                val folder = application.container.saver.save(chatId, messageId, target, title)
+                flash("Saved to $folder", 2000)
+            } catch (e: Exception) {
+                flash("Couldn't save: ${e.message}", 2000)
+            }
+        }
     }
 
     private fun minimize() {
