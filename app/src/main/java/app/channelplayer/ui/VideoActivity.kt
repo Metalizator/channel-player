@@ -45,8 +45,8 @@ import app.channelplayer.playback.isVideoKey
 class VideoActivity : ComponentActivity() {
 
     private lateinit var playerView: PlayerView
-    private lateinit var overlay: TextView
-    private val hideOverlay = Runnable { overlay.visibility = View.GONE }
+    private lateinit var hud: TextView
+    private val hideOverlay = Runnable { hud.visibility = View.GONE }
 
     // Hold-and-drag scrubbing
     private var scrubbing = false
@@ -55,10 +55,10 @@ class VideoActivity : ComponentActivity() {
     private var scrubTarget = 0L
 
     private fun flash(text: String, durationMs: Long = 700) {
-        overlay.removeCallbacks(hideOverlay)
-        overlay.text = text
-        overlay.visibility = View.VISIBLE
-        if (durationMs > 0) overlay.postDelayed(hideOverlay, durationMs)
+        hud.removeCallbacks(hideOverlay)
+        hud.text = text
+        hud.visibility = View.VISIBLE
+        if (durationMs > 0) hud.postDelayed(hideOverlay, durationMs)
     }
     private var controller: MediaController? = null
     private var aspect = Rational(16, 9)
@@ -104,7 +104,7 @@ class VideoActivity : ComponentActivity() {
             controllerShowTimeoutMs = 3000
             keepScreenOn = true
         }
-        overlay = TextView(this).apply {
+        hud = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 26f
             setShadowLayer(8f, 0f, 0f, Color.BLACK)
@@ -115,7 +115,7 @@ class VideoActivity : ComponentActivity() {
         }
         val root = FrameLayout(this).apply {
             addView(playerView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            addView(overlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            addView(hud, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
         }
         setContentView(root)
         installGestures()
