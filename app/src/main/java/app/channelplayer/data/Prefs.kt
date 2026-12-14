@@ -67,5 +67,10 @@ class Prefs(context: Context) {
         sp.edit().putInt("scroll_${list}_index", index).putInt("scroll_${list}_offset", offset).apply()
     }
 
+    /** Play the next video automatically (with a short countdown in the player). */
+    var autoplayNextVideo: Boolean
+        get() = sp.getBoolean("autoplay_next_video", true)
+        set(value) = sp.edit().putBoolean("autoplay_next_video", value).apply()
+
     fun clear() = sp.edit().clear().commit()
 }

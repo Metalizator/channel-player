@@ -1,27 +1,41 @@
 package app.channelplayer.ui
 
+import android.app.AlertDialog
 import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Rational
+import android.util.TypedValue
 import android.view.GestureDetector
-import android.view.MotionEvent
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
-import android.view.View
-import android.widget.FrameLayout
-import android.widget.TextView
-import kotlin.math.abs
+import android.view.MotionEvent
+import android.view.PixelCopy
 import android.view.ScaleGestureDetector
+import android.view.SurfaceView
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -30,38 +44,63 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import app.channelplayer.container
 import app.channelplayer.playback.isVideoKey
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /**
  * Full-screen video player. The video itself plays in the background service, so rotating the
  * phone, leaving the app or coming back never restarts it or moves its position.
  *
- * The screen follows the phone's sensor in all four directions, even with rotation lock on.
- * Pinch out to fill the screen, pinch in to fit; double-tap a side to jump 10 seconds.
+ * Gestures:
+ * - Tap: show or hide the controls. Double-tap left/right side: -10 s / +10 s.
+ * - Quick swipe left / right: next / previous video.
+ * - Hold and drag sideways: scrub through the video. Hold near the right edge: 2x speed while held.
+ * - Drag up/down on the left half: brightness; on the right half: volume.
+ * - Swipe down starting near the top: shrink into the small player inside the app.
+ * - Pinch out / in: fill the screen / fit the picture.
  *
- * Leaving the app (Home, switching apps) does what is set in Settings:
- * picture-in-picture (default), keep playing the sound only, or pause.
+ * Top bar: lock, speed, sleep timer, A-B loop, rotation, frame step, screenshot, minimize.
+ * Audio track and subtitle choices are in the controls' settings and CC buttons.
+ *
+ * Leaving the app does what is set in Settings: picture-in-picture (default), sound only, or pause.
  */
 @UnstableApi
 class VideoActivity : ComponentActivity() {
 
     private lateinit var playerView: PlayerView
     private lateinit var hud: TextView
-    private val hideOverlay = Runnable { hud.visibility = View.GONE }
+    private lateinit var topBar: View
+    private lateinit var unlockButton: TextView
+    private lateinit var countdown: TextView
+    private val hideHud = Runnable { hud.visibility = View.GONE }
+    private val handler = Handler(Looper.getMainLooper())
 
-    // Hold-and-drag scrubbing
+    private var controller: MediaController? = null
+    private var aspect = Rational(16, 9)
+
+    // Gesture state
+    private enum class Drag { None, Brightness, Volume, Ignored }
+    private var drag = Drag.None
     private var scrubbing = false
+    private var boosting = false
+    private var speedBeforeBoost = 1f
     private var scrubStartX = 0f
     private var scrubStartPos = 0L
     private var scrubTarget = 0L
+    private var volumeAcc = 0f
 
-    private fun flash(text: String, durationMs: Long = 700) {
-        hud.removeCallbacks(hideOverlay)
-        hud.text = text
-        hud.visibility = View.VISIBLE
-        if (durationMs > 0) hud.postDelayed(hideOverlay, durationMs)
-    }
-    private var controller: MediaController? = null
-    private var aspect = Rational(16, 9)
+    // Lock, loop and rotation
+    private var locked = false
+    private var loopA = -1L
+    private var loopB = -1L
+    private var rotation = 0 // 0 auto, 1 landscape, 2 portrait
+
+    // Auto-play countdown
+    private var countdownCancelled = false
+
+    private val prefs get() = application.container.prefs
+    private val connection get() = application.container.player
+    private val audio by lazy { getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     private val listener = object : Player.Listener {
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -77,14 +116,27 @@ class VideoActivity : ComponentActivity() {
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
-        override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             // Another (non-video) item started from elsewhere: nothing to show here.
             if (!isVideoKey(mediaItem?.mediaId)) finish()
+            loopA = -1; loopB = -1
+            countdownCancelled = false
+            countdown.visibility = View.GONE
         }
     }
 
-    private val prefs get() = application.container.prefs
-    private val connection get() = application.container.player
+    /** Runs a few times a second: A-B loop and the auto-play countdown. */
+    private val ticker = object : Runnable {
+        override fun run() {
+            controller?.let { c ->
+                if (loopA >= 0 && loopB > loopA && c.currentPosition >= loopB) c.seekTo(loopA)
+                updateCountdown(c)
+            }
+            handler.postDelayed(this, 200)
+        }
+    }
+
+    private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -101,25 +153,42 @@ class VideoActivity : ComponentActivity() {
             setShowPreviousButton(true)
             setShowFastForwardButton(true)
             setShowRewindButton(true)
-            controllerShowTimeoutMs = 3000
+            setShowSubtitleButton(true)
+            controllerShowTimeoutMs = 3500
             keepScreenOn = true
+            setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { visibility ->
+                if (!locked) topBar.visibility = visibility
+            })
         }
         hud = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 26f
+            textSize = 24f
             setShadowLayer(8f, 0f, 0f, Color.BLACK)
             setBackgroundColor(0x99000000.toInt())
-            setPadding(48, 24, 48, 24)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
+        unlockButton = pill("\uD83D\uDD13  Tap to unlock") { setLocked(false) }.apply { visibility = View.GONE }
+        countdown = pill("") {
+            countdownCancelled = true
+            connection.stopAfterCurrent(true)
+            it.visibility = View.GONE
+            flash("Won't play the next video")
+        }.apply { visibility = View.GONE }
+        topBar = buildTopBar()
+
         val root = FrameLayout(this).apply {
-            addView(playerView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-            addView(hud, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(hud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
+            addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+            addView(unlockButton, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(24) })
+            addView(countdown, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(16), dp(96)) })
         }
         setContentView(root)
         installGestures()
 
+        connection.miniVideo.value = false
         connection.whenConnected { c ->
             controller = c
             connection.setVideoEnabled(true)
@@ -128,9 +197,11 @@ class VideoActivity : ComponentActivity() {
             if (c.videoSize.width > 0) listener.onVideoSizeChanged(c.videoSize)
             listener.onIsPlayingChanged(c.isPlaying)
         }
+        handler.post(ticker)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (locked) { flash("Locked. Tap the screen, then the unlock button"); return }
                 // Closing the video pauses it; its position is saved so it resumes next time.
                 connection.pause()
                 finish()
@@ -138,44 +209,270 @@ class VideoActivity : ComponentActivity() {
         })
     }
 
-    /**
-     * - Single tap: show or hide the controls.
-     * - Double-tap the left or right side: jump 10 seconds back or forward.
-     * - Quick swipe left / right: next / previous video.
-     * - Hold, then drag left or right: scrub through the video; let go to jump there.
-     * - Pinch out / in: fill the screen / fit the whole picture.
-     */
+    // ---------- Top bar ----------
+
+    private fun pill(text: String, onClick: (TextView) -> Unit) = TextView(this).apply {
+        this.text = text
+        setTextColor(Color.WHITE)
+        textSize = 15f
+        setBackgroundColor(0xAA000000.toInt())
+        setPadding(dp(14), dp(10), dp(14), dp(10))
+        setOnClickListener { onClick(this) }
+    }
+
+    private lateinit var speedButton: TextView
+    private lateinit var sleepButton: TextView
+    private lateinit var loopButton: TextView
+    private lateinit var rotateButton: TextView
+
+    private fun buildTopBar(): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+        }
+        fun add(label: String, onClick: (TextView) -> Unit): TextView {
+            val b = TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                textSize = 15f
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                setOnClickListener { onClick(this); playerView.showController() }
+            }
+            row.addView(b)
+            return b
+        }
+        add("\u2304 Minimize") { minimize() }
+        add("\uD83D\uDD12 Lock") { setLocked(true) }
+        speedButton = add("1.0\u00D7") { chooseSpeed() }
+        sleepButton = add("\u23F2 Sleep") { chooseSleep() }
+        loopButton = add("\uD83D\uDD01 Loop") { cycleLoop() }
+        rotateButton = add("\u27F3 Auto") { cycleRotation() }
+        add("\u23EE 1 frame") { stepFrame(-1) }
+        add("1 frame \u23ED") { stepFrame(1) }
+        add("\uD83D\uDCF7 Screenshot") { screenshot() }
+        lifecycleScope.launch {
+            connection.sleep.collect { sleepButton.text = if (it == null) "\u23F2 Sleep" else "\u23F2 $it" }
+        }
+        return HorizontalScrollView(this).apply {
+            setBackgroundColor(0x88000000.toInt())
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+            visibility = View.GONE
+        }
+    }
+
+    private fun setLocked(on: Boolean) {
+        locked = on
+        playerView.useController = !on
+        if (on) {
+            playerView.hideController()
+            topBar.visibility = View.GONE
+            flash("Screen locked")
+        } else {
+            unlockButton.visibility = View.GONE
+            playerView.showController()
+            flash("Unlocked")
+        }
+    }
+
+    private val speeds = floatArrayOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 1.75f, 2f, 2.5f, 3f)
+
+    private fun chooseSpeed() {
+        val labels = speeds.map { "${it}\u00D7" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Playback speed")
+            .setItems(labels) { _, i -> setSpeed(speeds[i]) }
+            .show()
+    }
+
+    private fun setSpeed(speed: Float) {
+        connection.setSpeed(speed)
+        speedButton.text = "${speed}\u00D7"
+    }
+
+    private fun chooseSleep() {
+        val options = arrayOf("Off", "At the end of this video", "15 minutes", "30 minutes", "45 minutes", "1 hour", "1.5 hours")
+        val minutes = arrayOf<Int?>(null, 0, 15, 30, 45, 60, 90)
+        AlertDialog.Builder(this)
+            .setTitle("Sleep timer")
+            .setItems(options) { _, i ->
+                connection.setSleepTimer(minutes[i])
+                flash(if (minutes[i] == null) "Sleep timer off" else "Sleep: ${options[i].lowercase()}")
+            }
+            .show()
+    }
+
+    /** First tap marks A, second marks B (loops A to B), third loops the whole video, fourth turns looping off. */
+    private fun cycleLoop() {
+        val c = controller ?: return
+        when {
+            loopA < 0 && c.repeatMode != Player.REPEAT_MODE_ONE -> {
+                loopA = c.currentPosition
+                loopButton.text = "\uD83D\uDD01 A\u2026"
+                flash("Loop start: ${formatDuration(loopA)}\nTap Loop again at the end point")
+            }
+            loopA >= 0 && loopB < 0 -> {
+                if (c.currentPosition <= loopA + 500) { flash("Pick an end point after the start"); return }
+                loopB = c.currentPosition
+                loopButton.text = "\uD83D\uDD01 A\u2013B"
+                flash("Looping ${formatDuration(loopA)} \u2013 ${formatDuration(loopB)}")
+                c.seekTo(loopA)
+            }
+            loopB >= 0 -> {
+                loopA = -1; loopB = -1
+                c.repeatMode = Player.REPEAT_MODE_ONE
+                loopButton.text = "\uD83D\uDD01 Video"
+                flash("Looping the whole video")
+            }
+            else -> {
+                c.repeatMode = Player.REPEAT_MODE_OFF
+                loopButton.text = "\uD83D\uDD01 Loop"
+                flash("Loop off")
+            }
+        }
+    }
+
+    private fun cycleRotation() {
+        rotation = (rotation + 1) % 3
+        requestedOrientation = when (rotation) {
+            1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+        }
+        val label = arrayOf("Auto", "Landscape", "Portrait")[rotation]
+        rotateButton.text = "\u27F3 $label"
+        flash("Rotation: $label")
+    }
+
+    private fun stepFrame(direction: Int) {
+        val c = controller ?: return
+        c.pause()
+        c.seekTo((c.currentPosition + direction * 33L).coerceAtLeast(0))
+    }
+
+    private fun screenshot() {
+        val surface = playerView.videoSurfaceView as? SurfaceView
+        val size = controller?.videoSize
+        if (surface == null || size == null || size.width <= 0) { flash("Nothing to capture yet"); return }
+        val bitmap = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+        PixelCopy.request(surface, bitmap, { result ->
+            if (result != PixelCopy.SUCCESS) { flash("Couldn't capture this frame"); return@request }
+            val title = controller?.mediaMetadata?.title?.toString() ?: "Video"
+            val name = "$title ${formatDuration(controller?.currentPosition ?: 0).replace(':', '.')}"
+            lifecycleScope.launch {
+                try {
+                    val folder = application.container.saver.saveImage(bitmap, name)
+                    flash("Screenshot saved to $folder", 1500)
+                } catch (e: Exception) {
+                    flash("Couldn't save: ${e.message}", 1500)
+                }
+            }
+        }, handler)
+    }
+
+    private fun minimize() {
+        connection.miniVideo.value = true
+        finish()
+    }
+
+    // ---------- Auto-play countdown ----------
+
+    private fun updateCountdown(c: MediaController) {
+        val remaining = c.duration - c.currentPosition
+        val show = prefs.autoplayNextVideo && !countdownCancelled && c.isPlaying && c.hasNextMediaItem() &&
+            c.repeatMode == Player.REPEAT_MODE_OFF && loopB < 0 && c.duration > 15_000 && remaining in 1..5_000
+        if (show) {
+            val next = c.getMediaItemAt(c.nextMediaItemIndex).mediaMetadata.title ?: "next video"
+            countdown.text = "Next in ${(remaining + 999) / 1000} s: $next   \u2715 Cancel"
+            countdown.visibility = View.VISIBLE
+        } else if (countdown.visibility == View.VISIBLE && !countdownCancelled) {
+            countdown.visibility = View.GONE
+        }
+    }
+
+    // ---------- Gestures ----------
+
+    private fun flash(text: String, durationMs: Long = 800) {
+        hud.removeCallbacks(hideHud)
+        hud.text = text
+        hud.visibility = View.VISIBLE
+        if (durationMs > 0) hud.postDelayed(hideHud, durationMs)
+    }
+
     private fun installGestures() {
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onDown(e: MotionEvent) = true
+            override fun onDown(e: MotionEvent): Boolean {
+                drag = Drag.None
+                return true
+            }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (playerView.isControllerFullyVisible) playerView.hideController() else playerView.showController()
+                if (locked) {
+                    unlockButton.visibility = View.VISIBLE
+                    handler.postDelayed({ unlockButton.visibility = View.GONE }, 3000)
+                } else if (playerView.isControllerFullyVisible) playerView.hideController() else playerView.showController()
                 return true
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (locked) return true
                 val forward = e.x > playerView.width / 2f
                 connection.seekBy(if (forward) 10_000 else -10_000)
-                flash(if (forward) "+10 s" else "−10 s")
+                flash(if (forward) "+10 s" else "\u221210 s")
                 return true
             }
 
             override fun onLongPress(e: MotionEvent) {
+                if (locked || drag != Drag.None) return
                 val c = controller ?: return
-                scrubbing = true
-                scrubStartX = e.x
-                scrubStartPos = c.currentPosition
-                scrubTarget = scrubStartPos
-                playerView.hideController()
                 playerView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                flash(formatDuration(scrubStartPos) + "\nDrag left or right", 0)
+                playerView.hideController()
+                if (e.x > playerView.width * 0.8f) {
+                    // Hold near the right edge: play at 2x while the finger stays down.
+                    boosting = true
+                    speedBeforeBoost = c.playbackParameters.speed
+                    c.setPlaybackSpeed(2f)
+                    flash("2\u00D7 \u25B6\u25B6", 0)
+                } else {
+                    scrubbing = true
+                    scrubStartX = e.x
+                    scrubStartPos = c.currentPosition
+                    scrubTarget = scrubStartPos
+                    flash(formatDuration(scrubStartPos) + "\nDrag left or right", 0)
+                }
+            }
+
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+                if (locked || e1 == null) return false
+                if (drag == Drag.None) {
+                    val dx = abs(e2.x - e1.x)
+                    val dy = abs(e2.y - e1.y)
+                    if (dx < 12 && dy < 12) return false
+                    drag = when {
+                        dy > dx * 1.5f && e1.y > playerView.height * 0.2f ->
+                            if (e1.x < playerView.width / 2f) Drag.Brightness else Drag.Volume
+                        else -> Drag.Ignored
+                    }
+                    volumeAcc = 0f
+                }
+                when (drag) {
+                    Drag.Brightness -> changeBrightness(distanceY / playerView.height)
+                    Drag.Volume -> changeVolume(distanceY / playerView.height)
+                    else -> Unit
+                }
+                return true
             }
 
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float): Boolean {
-                if (scrubbing || e1 == null) return false
+                if (locked || scrubbing || e1 == null) return false
+                if (drag == Drag.Brightness || drag == Drag.Volume) return false
                 val dx = e2.x - e1.x
                 val dy = e2.y - e1.y
+                // Swipe down from the top part of the screen: shrink into the in-app mini player.
+                if (dy > playerView.height * 0.25f && dy > abs(dx) * 1.5f && e1.y < playerView.height * 0.2f && velocityY > 800f) {
+                    minimize()
+                    return true
+                }
                 if (abs(dx) < playerView.width * 0.2f || abs(dx) < abs(dy) * 1.5f || abs(velocityX) < 1000f) return false
                 val c = controller ?: return false
                 if (dx < 0) {
@@ -192,7 +489,7 @@ class VideoActivity : ComponentActivity() {
             private var total = 1f
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                 total = 1f
-                return true
+                return !locked
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
@@ -215,13 +512,19 @@ class VideoActivity : ComponentActivity() {
         })
 
         playerView.setOnTouchListener { v, event ->
-            if (scrubbing) {
+            if (scrubbing || boosting) {
                 when (event.actionMasked) {
-                    MotionEvent.ACTION_MOVE -> updateScrub(event.x)
+                    MotionEvent.ACTION_MOVE -> if (scrubbing) updateScrub(event.x)
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        scrubbing = false
-                        controller?.seekTo(scrubTarget)
-                        flash(formatDuration(scrubTarget))
+                        if (scrubbing) {
+                            scrubbing = false
+                            controller?.seekTo(scrubTarget)
+                            flash(formatDuration(scrubTarget))
+                        } else {
+                            boosting = false
+                            controller?.setPlaybackSpeed(speedBeforeBoost)
+                            flash("${speedBeforeBoost}\u00D7")
+                        }
                     }
                 }
                 return@setOnTouchListener true
@@ -233,6 +536,27 @@ class VideoActivity : ComponentActivity() {
         }
     }
 
+    private fun changeBrightness(delta: Float) {
+        val lp = window.attributes
+        val current = if (lp.screenBrightness < 0) 0.5f else lp.screenBrightness
+        lp.screenBrightness = (current + delta * 1.5f).coerceIn(0.01f, 1f)
+        window.attributes = lp
+        flash("\u2600 ${(lp.screenBrightness * 100).toInt()}%", 600)
+    }
+
+    private fun changeVolume(delta: Float) {
+        val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        volumeAcc += delta * max * 1.5f
+        val steps = volumeAcc.toInt()
+        if (steps != 0) {
+            volumeAcc -= steps
+            val v = (audio.getStreamVolume(AudioManager.STREAM_MUSIC) + steps).coerceIn(0, max)
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0)
+        }
+        val v = audio.getStreamVolume(AudioManager.STREAM_MUSIC)
+        flash("\uD83D\uDD0A ${v * 100 / max}%", 600)
+    }
+
     /** Dragging across the whole screen width moves up to 3 minutes (less for short videos). */
     private fun updateScrub(x: Float) {
         val c = controller ?: return
@@ -241,7 +565,7 @@ class VideoActivity : ComponentActivity() {
         val delta = ((x - scrubStartX) / playerView.width * span).toLong()
         scrubTarget = (scrubStartPos + delta).coerceIn(0L, duration - 1000)
         val diff = scrubTarget - scrubStartPos
-        val sign = if (diff >= 0) "+" else "−"
+        val sign = if (diff >= 0) "+" else "\u2212"
         flash("${formatDuration(scrubTarget)} / ${formatDuration(duration)}\n$sign${formatDuration(abs(diff))}", 0)
     }
 
@@ -284,7 +608,8 @@ class VideoActivity : ComponentActivity() {
 
     override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
-        playerView.useController = !isInPictureInPictureMode
+        playerView.useController = !isInPictureInPictureMode && !locked
+        if (isInPictureInPictureMode) topBar.visibility = View.GONE
         if (!isInPictureInPictureMode && !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
             // The small window was closed: stop, keeping the position.
             connection.pause()
@@ -294,7 +619,7 @@ class VideoActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (isInPictureInPictureMode || isFinishing || isChangingConfigurations) return
+        if (isInPictureInPictureMode || isFinishing || isChangingConfigurations || connection.miniVideo.value) return
         when (prefs.videoLeaveMode) {
             "pause" -> connection.pause()
             // "audio", or "pip" when the system didn't allow it: keep playing the sound only.
@@ -308,6 +633,7 @@ class VideoActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         controller?.removeListener(listener)
         playerView.player = null
         super.onDestroy()

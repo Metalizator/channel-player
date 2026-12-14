@@ -86,6 +86,31 @@ class MediaSaver(private val context: Context, private val telegram: Telegram) {
         return "${base.name}/$FOLDER"
     }
 
+    /** Saves a picture (a video screenshot) to Pictures/TG Media Player. */
+    suspend fun saveImage(bitmap: android.graphics.Bitmap, name: String): String = withContext(Dispatchers.IO) {
+        val fileName = name.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), "_").take(100) + ".jpg"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val relative = "${Environment.DIRECTORY_PICTURES}/$FOLDER"
+            val resolver = context.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relative)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), values)
+                ?: error("The phone refused to create the file")
+            resolver.openOutputStream(uri)?.use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
+            relative
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), FOLDER).apply { mkdirs() }
+            val out = File(dir, fileName)
+            out.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, it) }
+            MediaScannerConnection.scanFile(context, arrayOf(out.absolutePath), arrayOf("image/jpeg"), null)
+            "Pictures/$FOLDER"
+        }
+    }
+
     private fun safeName(suggested: String, source: File): String {
         val given = suggested.substringAfterLast('.', "").takeIf { it.matches(Regex("[A-Za-z0-9]{2,5}")) }
         val ext = given ?: source.extension.takeIf { it.isNotBlank() } ?: "mp3"

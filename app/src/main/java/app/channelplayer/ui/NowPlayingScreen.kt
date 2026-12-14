@@ -29,7 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -138,7 +138,7 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
             }
             Spacer(Modifier.weight(1f))
             Box {
-                IconButton(onClick = { preloadMenu = true }) { Icon(Icons.Default.Download, "Preload") }
+                IconButton(onClick = { preloadMenu = true }) { Icon(Icons.Default.MoreVert, "More") }
                 DropdownMenu(preloadMenu, { preloadMenu = false }) {
                     now.mediaId?.let { id ->
                         DropdownMenuItem(text = { Text("Save this track to Music") }, onClick = {
@@ -146,6 +146,18 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
                             val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(id)
                             val name = listOf(now.artist, now.title).filter { it.isNotBlank() && it != "Unknown artist" }.joinToString(" - ")
                             vm.save(chatId, messageId, app.channelplayer.data.SaveTarget.Music, name)
+                        })
+                    }
+                    for ((label, minutes) in listOf("Off" to null, "End of this track" to 0, "15 min" to 15, "30 min" to 30, "1 hour" to 60)) {
+                        DropdownMenuItem(text = { Text("Sleep timer: $label") }, onClick = {
+                            preloadMenu = false
+                            vm.player.setSleepTimer(minutes)
+                        })
+                    }
+                    for (sp in listOf(0.75f, 1f, 1.25f, 1.5f, 2f)) {
+                        DropdownMenuItem(text = { Text("Speed: ${sp}\u00D7") }, onClick = {
+                            preloadMenu = false
+                            vm.player.setSpeed(sp)
                         })
                     }
                     for (n in listOf(5, 10, 25, 50)) {
@@ -157,6 +169,10 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
                 }
             }
             IconButton(onClick = { queueOpen = true }) { Icon(Icons.AutoMirrored.Filled.QueueMusic, "Queue") }
+        }
+        val sleep by vm.player.sleep.collectAsStateWithLifecycle()
+        sleep?.let {
+            Text("Sleep timer: $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         }
         if (preload.active) {
             Text(

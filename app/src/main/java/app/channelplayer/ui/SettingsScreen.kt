@@ -89,6 +89,11 @@ fun SettingsScreen(vm: MainViewModel) {
             FilterChip(leave == "audio", { leave = "audio"; vm.videoLeaveMode = "audio" }, { Text("Sound only") })
             FilterChip(leave == "pause", { leave = "pause"; vm.videoLeaveMode = "pause" }, { Text("Pause") })
         }
+        var autoplay by remember { mutableStateOf(vm.prefs.autoplayNextVideo) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(autoplay, { autoplay = it; vm.prefs.autoplayNextVideo = it })
+            Text("Play the next video automatically (5-second countdown you can cancel)")
+        }
         Text(
             "Either way, every video remembers where you stopped and continues from there.",
             style = MaterialTheme.typography.bodySmall,

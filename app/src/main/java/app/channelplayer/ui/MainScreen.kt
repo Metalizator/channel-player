@@ -114,6 +114,7 @@ fun MainScreen(vm: MainViewModel) {
     Scaffold(
         bottomBar = {
             Column {
+                MiniVideo(vm)
                 if (now.mediaId != null) MiniPlayer(vm, onOpen = {
                     if (now.isVideo) context.startActivity(android.content.Intent(context, VideoActivity::class.java))
                     else nowPlayingOpen = true
@@ -439,5 +440,51 @@ private fun RememberScroll(
         snapshotFlow { read() }
             .debounce(400)
             .collect { (i, o) -> vm.prefs.saveScrollPosition(name, i, o) }
+    }
+}
+
+/**
+ * The small video window inside the app, shown after swiping a video down. Tap it to go back to
+ * full screen, or close it with the X.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun MiniVideo(vm: MainViewModel) {
+    val show by vm.player.miniVideo.collectAsStateWithLifecycle()
+    val now by vm.player.state.collectAsStateWithLifecycle()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    if (!show || !now.isVideo) return
+    val controller = vm.player.controller ?: return
+    LaunchedEffect(Unit) { vm.player.setVideoEnabled(true) }
+    Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.CenterEnd) {
+        Box(
+            Modifier
+                .width(220.dp)
+                .height(124.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(androidx.compose.ui.graphics.Color.Black)
+                .clickable { context.startActivity(android.content.Intent(context, VideoActivity::class.java)) },
+        ) {
+            androidx.compose.ui.viewinterop.AndroidView(
+                factory = { ctx ->
+                    androidx.media3.ui.PlayerView(ctx).apply {
+                        useController = false
+                        player = controller
+                    }
+                },
+                onRelease = { it.player = null },
+                modifier = Modifier.fillMaxSize(),
+            )
+            // A transparent layer on top so taps open the full player instead of reaching the video view.
+            Box(Modifier.fillMaxSize().clickable { context.startActivity(android.content.Intent(context, VideoActivity::class.java)) })
+            Row(Modifier.align(Alignment.TopEnd)) {
+                IconButton(onClick = { vm.player.playPause() }) {
+                    Icon(if (now.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = androidx.compose.ui.graphics.Color.White)
+                }
+                IconButton(onClick = { vm.player.pause(); vm.player.miniVideo.value = false }) {
+                    Icon(Icons.Default.Close, "Close", tint = androidx.compose.ui.graphics.Color.White)
+                }
+            }
+        }
     }
 }

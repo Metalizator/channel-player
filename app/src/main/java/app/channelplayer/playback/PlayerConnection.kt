@@ -10,6 +10,13 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.media3.session.SessionCommand
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import app.channelplayer.data.TrackRow
 import app.channelplayer.data.VideoRow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -196,6 +203,63 @@ class PlayerConnection(context: Context) {
     }
 
     fun pause() = withController { it.pause() }
+
+    /** Pause when the current item ends instead of moving on (or cancel that). */
+    fun stopAfterCurrent(on: Boolean) = withController {
+        it.sendCustomCommand(
+            SessionCommand(PlaybackService.CMD_STOP_AFTER_CURRENT, Bundle.EMPTY),
+            Bundle().apply { putBoolean("on", on) },
+        )
+    }
+
+    fun setSpeed(speed: Float) = withController { it.setPlaybackSpeed(speed) }
+    val speed: Float get() = controller?.playbackParameters?.speed ?: 1f
+
+    // Sleep timer
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var sleepJob: Job? = null
+    private val _sleep = MutableStateFlow<String?>(null)
+    /** A short description of the active sleep timer, or null when it's off. */
+    val sleep: StateFlow<String?> = _sleep
+
+    /** [minutes] > 0 pauses after that long, 0 pauses at the end of the current item, null turns it off. */
+    fun setSleepTimer(minutes: Int?) {
+        sleepJob?.cancel()
+        sleepJob = null
+        stopAfterCurrent(false)
+        when {
+            minutes == null -> _sleep.value = null
+            minutes == 0 -> {
+                stopAfterCurrent(true)
+                _sleep.value = "End of this one"
+                sleepJob = scope.launch {
+                    // Clear the label once playback has stopped at the end.
+                    while (true) {
+                        delay(1000)
+                        val c = controller ?: continue
+                        if (!c.playWhenReady) break
+                    }
+                    _sleep.value = null
+                }
+            }
+            else -> {
+                val end = System.currentTimeMillis() + minutes * 60_000L
+                sleepJob = scope.launch {
+                    while (true) {
+                        val left = end - System.currentTimeMillis()
+                        if (left <= 0) break
+                        _sleep.value = "${(left + 59_999) / 60_000} min left"
+                        delay(minOf(left, 15_000L))
+                    }
+                    controller?.pause()
+                    _sleep.value = null
+                }
+            }
+        }
+    }
+
+    /** True while the video should show in the small window inside the app. */
+    val miniVideo = MutableStateFlow(false)
 
     fun playPause() = withController { if (it.isPlaying) it.pause() else { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() } }
     fun next() = withController { it.seekToNextMediaItem() }

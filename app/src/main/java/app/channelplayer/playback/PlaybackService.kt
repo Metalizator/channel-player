@@ -1,6 +1,14 @@
 package app.channelplayer.playback
 
 import android.app.PendingIntent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.KeyEvent
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import android.content.Intent
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -90,6 +98,13 @@ class PlaybackService : MediaSessionService() {
             .build()
 
         player.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && stopAfterCurrent) {
+                    stopAfterCurrent = false
+                    applyPauseAtEnd(player)
+                }
+            }
+
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (!isPlaying) saveVideoPosition(player.currentMediaItem, player.currentPosition, player.duration)
             }
@@ -112,6 +127,7 @@ class PlaybackService : MediaSessionService() {
                     tracksSinceTrim = 0
                     container.scope.launch { container.telegram.trimCache() }
                 }
+                applyPauseAtEnd(player)
                 if (mediaItem != null) {
                     attachTelegramCover(player, mediaItem)
                     preloadUpcoming(player)
@@ -139,7 +155,68 @@ class PlaybackService : MediaSessionService() {
 
         session = MediaSession.Builder(this, player)
             .setSessionActivity(openApp)
+            .setCallback(SessionCallback(player))
             .build()
+    }
+
+    /** Pause at the end of the current item when asked to, or after a video if auto-play is off. */
+    private fun applyPauseAtEnd(player: ExoPlayer) {
+        val isVideo = isVideoKey(player.currentMediaItem?.mediaId)
+        player.pauseAtEndOfMediaItems = stopAfterCurrent || (isVideo && !application.container.prefs.autoplayNextVideo)
+    }
+
+    private var stopAfterCurrent = false
+
+    // Headphone button: 1 press = play/pause, 2 = next (or +10 s in a video), 3 = previous (or -10 s).
+    private var presses = 0
+    private val pressHandler = Handler(Looper.getMainLooper())
+
+    private inner class SessionCallback(private val player: ExoPlayer) : MediaSession.Callback {
+        override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
+            val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                .add(SessionCommand(CMD_STOP_AFTER_CURRENT, Bundle.EMPTY))
+                .build()
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(commands)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == CMD_STOP_AFTER_CURRENT) {
+                stopAfterCurrent = args.getBoolean("on", true)
+                applyPauseAtEnd(player)
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+
+        override fun onMediaButtonEvent(
+            session: MediaSession,
+            controllerInfo: MediaSession.ControllerInfo,
+            intent: Intent,
+        ): Boolean {
+            @Suppress("DEPRECATION")
+            val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return false
+            if (event.keyCode != KeyEvent.KEYCODE_HEADSETHOOK && event.keyCode != KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) return false
+            if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) return true
+            presses++
+            pressHandler.removeCallbacksAndMessages(null)
+            pressHandler.postDelayed({
+                val video = isVideoKey(player.currentMediaItem?.mediaId)
+                when (presses) {
+                    1 -> if (player.isPlaying) player.pause() else { if (player.playbackState == Player.STATE_IDLE) player.prepare(); player.play() }
+                    2 -> if (video) player.seekTo(player.currentPosition + 10_000) else player.seekToNextMediaItem()
+                    else -> if (video) player.seekTo((player.currentPosition - 10_000).coerceAtLeast(0)) else player.seekToPrevious()
+                }
+                presses = 0
+            }, 450)
+            return true
+        }
     }
 
     /**
@@ -179,6 +256,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     companion object {
+        const val CMD_STOP_AFTER_CURRENT = "stop_after_current"
         private const val LONG_AUDIO_MS = 10 * 60_000L
     }
 
