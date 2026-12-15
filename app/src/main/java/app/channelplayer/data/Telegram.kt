@@ -29,6 +29,7 @@ import dev.g000sha256.tdl.dto.MessageVideo
 import dev.g000sha256.tdl.dto.MessagePhoto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -201,12 +202,37 @@ class Telegram(
     }
 
     /** Downloads a photo (small for the grid, or full size for the viewer) and returns its local path. */
+    /** The chat id of a public channel or group by its @username, or null if it can't be found. */
+    suspend fun publicChatId(username: String): Long? =
+        (client.searchPublicChat(username) as? TdlResult.Success)?.result?.id
+
     suspend fun photoPath(chatId: Long, messageId: Long, full: Boolean): String? {
         val message = (client.getMessage(chatId, messageId) as? TdlResult.Success)?.result ?: return null
         val file = photoFileOf(message, full) ?: return null
-        if (file.local.isDownloadingCompleted && file.local.path.isNotBlank()) return file.local.path
-        val f = (client.downloadFile(file.id, if (full) 24 else 6, 0, 0, true) as? TdlResult.Success)?.result ?: return null
-        return f.local.path.takeIf { f.local.isDownloadingCompleted && it.isNotBlank() }
+        return fetchFile(file, if (full) 24 else 6)
+    }
+
+    /**
+     * Downloads a whole small file (photo, thumbnail) and returns its local path, or null after [timeoutMs].
+     * Unlike a single synchronous request, this keeps nudging TDLib: if the download stalls or fails
+     * (dropped connection, an expired file reference, a competing request for the same file), it asks again.
+     */
+    suspend fun fetchFile(file: File, priority: Int, timeoutMs: Long = 60_000): String? {
+        if (file.local.isDownloadingCompleted && file.local.path.isNotBlank() && java.io.File(file.local.path).exists()) return file.local.path
+        val id = file.id
+        var waited = 0L
+        var lastAsk = -10_000L
+        while (waited < timeoutMs) {
+            val f = (client.getFile(id) as? TdlResult.Success)?.result ?: return null
+            if (f.local.isDownloadingCompleted && f.local.path.isNotBlank()) return f.local.path
+            if (!f.local.isDownloadingActive && waited - lastAsk >= 2_000) {
+                client.downloadFile(id, priority, 0, 0, false)
+                lastAsk = waited
+            }
+            kotlinx.coroutines.withTimeoutOrNull(1_000) { client.fileUpdates.first { it.file.id == id } }
+            waited += 1_000
+        }
+        return null
     }
 
     /** Downloads a video's preview picture and returns its local path. */
@@ -217,8 +243,7 @@ class Telegram(
             is MessageDocument -> c.document.thumbnail?.file
             else -> null
         } ?: return null
-        val f = (client.downloadFile(thumb.id, 8, 0, 0, true) as? TdlResult.Success)?.result ?: return null
-        return f.local.path.takeIf { f.local.isDownloadingCompleted && it.isNotBlank() }
+        return fetchFile(thumb, 8, 30_000)
     }
 
     /** Downloads the post's album cover and returns its local path, or null if there is none. */
@@ -229,8 +254,7 @@ class Telegram(
             is MessageDocument -> c.document.thumbnail?.file
             else -> null
         } ?: return null
-        val f = (client.downloadFile(thumb.id, 16, 0, 0, true) as? TdlResult.Success)?.result ?: return null
-        return f.local.path.takeIf { f.local.isDownloadingCompleted && it.isNotBlank() }
+        return fetchFile(thumb, 16, 30_000)
     }
 
     /**

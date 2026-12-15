@@ -38,21 +38,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val auth = telegram.auth
     val authError = telegram.authError
 
+    /**
+     * If the search text is a link to a Telegram post (t.me/c/123/45, t.me/name/45, tg://…),
+     * returns that post's chat id and TDLib message id, so the search shows exactly that post.
+     */
+    private suspend fun linkKey(text: String): Pair<Long, Long>? {
+        val q = text.trim()
+        if (!q.contains("t.me/") && !q.contains("telegram.me/") && !q.startsWith("tg://")) return null
+        var chat: String? = null
+        var post: Long? = null
+        var isPrivate = false
+        Regex("""(?:t|telegram)\.me/(c/)?([A-Za-z0-9_]+)/(?:\d+/)?(\d+)""").find(q)?.let {
+            isPrivate = it.groupValues[1].isNotEmpty(); chat = it.groupValues[2]; post = it.groupValues[3].toLongOrNull()
+        }
+        if (q.startsWith("tg://")) {
+            val uri = Uri.parse(q)
+            post = uri.getQueryParameter("post")?.toLongOrNull()
+            uri.getQueryParameter("channel")?.let { chat = it; isPrivate = true }
+            uri.getQueryParameter("domain")?.let { chat = it; isPrivate = false }
+        }
+        val name = chat ?: return null
+        val serverId = post ?: return null
+        val chatId = if (isPrivate) "-100$name".toLongOrNull() ?: return null
+        else telegram.publicChatId(name) ?: return null
+        return chatId to (serverId shl 20)
+    }
+
     val query = MutableStateFlow("")
     /** 0 = all channels, otherwise only this chat. */
     val channelFilter = MutableStateFlow(0L)
 
     val tracks: StateFlow<List<TrackRow>> = combine(query.debounce(150), channelFilter) { q, ch -> q to ch }
-        .flatMapLatest { (q, ch) -> c.db.tracks().search(q.trim().lowercase(), ch) }
+        .flatMapLatest { (q, ch) -> linkKey(q)?.let { (chat, msg) -> c.db.tracks().byKey(chat, msg) } ?: c.db.tracks().search(q.trim().lowercase(), ch) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val videoQuery = MutableStateFlow("")
     val videos: StateFlow<List<VideoRow>> = combine(videoQuery.debounce(150), channelFilter) { q, ch -> q to ch }
-        .flatMapLatest { (q, ch) -> c.db.videos().search(q.trim().lowercase(), ch) }
+        .flatMapLatest { (q, ch) -> linkKey(q)?.let { (chat, msg) -> c.db.videos().byKey(chat, msg) } ?: c.db.videos().search(q.trim().lowercase(), ch) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val photoQuery = MutableStateFlow("")
     val photos: StateFlow<List<app.channelplayer.data.PhotoRow>> = combine(photoQuery.debounce(150), channelFilter) { q, ch -> q to ch }
-        .flatMapLatest { (q, ch) -> c.db.photos().search(q.trim().lowercase(), ch) }
+        .flatMapLatest { (q, ch) -> linkKey(q)?.let { (chat, msg) -> c.db.photos().byKey(chat, msg) } ?: c.db.photos().search(q.trim().lowercase(), ch) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val photoCounts: StateFlow<Map<Long, Int>> = c.db.photos().countsByChat()
         .map { list -> list.associate { it.chatId to it.count } }

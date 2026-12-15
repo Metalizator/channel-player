@@ -72,5 +72,9 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("autoplay_next_video", true)
         set(value) = sp.edit().putBoolean("autoplay_next_video", value).apply()
 
+    /** How a gallery is shown: 0 = grid, 1 = large, 2 = list with captions beside. */
+    fun viewMode(list: String): Int = sp.getInt("view_$list", 0)
+    fun setViewMode(list: String, mode: Int) = sp.edit().putInt("view_$list", mode).apply()
+
     fun clear() = sp.edit().clear().commit()
 }

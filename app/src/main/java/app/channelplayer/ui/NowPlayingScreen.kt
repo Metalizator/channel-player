@@ -391,8 +391,11 @@ private fun QueueSheet(vm: MainViewModel, now: NowPlaying) {
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
-        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().height(480.dp)) {
-            itemsIndexed(queue, key = { i, e -> "$i-${e.mediaId}" }) { i, e -> QueueRow(vm, e, current = i == 0) }
+        Box(Modifier.fillMaxWidth().height(480.dp)) {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(queue, key = { i, e -> "$i-${e.mediaId}" }) { i, e -> QueueRow(vm, e, current = i == 0) }
+            }
+            ScrollJumpButtons(listState, Modifier.align(Alignment.CenterEnd))
         }
     }
 }

@@ -183,7 +183,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                 OutlinedTextField(
                     value = query,
                     onValueChange = { vm.query.value = it },
-                    placeholder = { Text("Search title, artist or file name") },
+                    placeholder = { Text("Search title, artist, file name or post link") },
                     leadingIcon = { Icon(Icons.Default.Search, null) },
                     trailingIcon = {
                         if (query.isNotEmpty()) IconButton(onClick = { vm.query.value = "" }) { Icon(Icons.Default.Close, "Clear") }
@@ -232,6 +232,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
             )
         }
+        ScrollJumpButtons(listState, Modifier.align(Alignment.CenterEnd))
     }
     }
 }

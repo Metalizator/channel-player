@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyRow
@@ -62,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -91,6 +93,7 @@ fun PhotosScreen(vm: MainViewModel, gridState: LazyGridState, onOpen: (Int) -> U
     val channels by vm.channels.collectAsStateWithLifecycle()
     val filter by vm.channelFilter.collectAsStateWithLifecycle()
     val counts by vm.photoCounts.collectAsStateWithLifecycle()
+    var mode by rememberSaveable { mutableIntStateOf(vm.prefs.viewMode("photos")) }
     val fmt = NumberFormat.getInstance()
     val selected = channels.firstOrNull { it.chatId == filter }
     val countText = when {
@@ -104,11 +107,12 @@ fun PhotosScreen(vm: MainViewModel, gridState: LazyGridState, onOpen: (Int) -> U
             Row(verticalAlignment = Alignment.Bottom) {
                 Text("Photos", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                 Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ViewModeButton(mode) { mode = it; vm.prefs.setViewMode("photos", it) }
             }
             OutlinedTextField(
                 value = query,
                 onValueChange = { vm.photoQuery.value = it },
-                placeholder = { Text("Search captions") },
+                placeholder = { Text("Search captions or paste a post link") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) IconButton(onClick = { vm.photoQuery.value = "" }) { Icon(Icons.Default.Close, "Clear") }
@@ -125,41 +129,77 @@ fun PhotosScreen(vm: MainViewModel, gridState: LazyGridState, onOpen: (Int) -> U
                 }
             }
         }
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 110.dp),
-            state = gridState,
-            contentPadding = PaddingValues(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            if (photos.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) {
-                    Text("No photos yet. Photos from your channels appear here once the scan reaches them.", Modifier.padding(16.dp))
+        Box(Modifier.fillMaxSize()) {
+            LazyVerticalGrid(
+                columns = when (mode) {
+                    0 -> GridCells.Adaptive(minSize = 110.dp)
+                    1 -> GridCells.Adaptive(minSize = 320.dp)
+                    else -> GridCells.Adaptive(minSize = 360.dp)
+                },
+                state = gridState,
+                contentPadding = PaddingValues(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(if (mode == 0) 4.dp else 8.dp),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (photos.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Text("No photos yet. Photos from your channels appear here once the scan reaches them.", Modifier.padding(16.dp))
+                    }
                 }
+                itemsIndexed(photos, key = { _, p -> p.key }) { i, p ->
+                    when (mode) {
+                        0 -> PhotoThumb(vm, p, Modifier.aspectRatio(1f)) { onOpen(i) }
+                        1 -> Column {
+                            // Large: the whole photo at its own shape, caption underneath.
+                            val ratio = if (p.width > 0 && p.height > 0) (p.width.toFloat() / p.height).coerceIn(0.5f, 2.5f) else 1f
+                            PhotoThumb(vm, p, Modifier.fillMaxWidth().aspectRatio(ratio), maxSide = 1280, crop = false) { onOpen(i) }
+                            if (p.caption.isNotBlank()) Text(
+                                p.caption, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(4.dp),
+                            )
+                        }
+                        else -> Row(Modifier.fillMaxWidth().clickable { onOpen(i) }, verticalAlignment = Alignment.CenterVertically) {
+                            PhotoThumb(vm, p, Modifier.width(110.dp).aspectRatio(1f)) { onOpen(i) }
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    p.caption.ifBlank { "No caption" }, maxLines = 5, overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (p.caption.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(p.date * 1000L)),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+                item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(72.dp)) }
             }
-            itemsIndexed(photos, key = { _, p -> p.key }) { i, p -> PhotoThumb(vm, p) { onOpen(i) } }
-            item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(72.dp)) }
+            ScrollJumpButtons(gridState, Modifier.align(Alignment.CenterEnd))
         }
     }
 }
 
 @Composable
-private fun PhotoThumb(vm: MainViewModel, p: PhotoRow, onClick: () -> Unit) {
-    val image by produceState<ImageBitmap?>(null, p.key) {
+private fun PhotoThumb(vm: MainViewModel, p: PhotoRow, modifier: Modifier, maxSide: Int = 400, crop: Boolean = true, onClick: () -> Unit) {
+    val image by produceState<ImageBitmap?>(null, p.key, maxSide) {
         value = withContext(Dispatchers.IO) {
             vm.photoMiniThumb(p.chatId, p.messageId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
         }?.asImageBitmap()
-        vm.photoPath(p.chatId, p.messageId, full = false)?.let { path ->
-            withContext(Dispatchers.IO) { decodeSampled(path, 400) }?.let { value = it.asImageBitmap() }
+        vm.photoPath(p.chatId, p.messageId, full = maxSide > 400)?.let { path ->
+            withContext(Dispatchers.IO) { decodeSampled(path, maxSide) }?.let { value = it.asImageBitmap() }
         }
     }
     Box(
-        Modifier.aspectRatio(1f).background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick),
+        modifier.background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         val b = image
-        if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        if (b != null) Image(b, null, contentScale = if (crop) ContentScale.Crop else ContentScale.Fit, modifier = Modifier.fillMaxSize())
         else Icon(Icons.Default.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -268,16 +308,24 @@ fun PhotoViewer(vm: MainViewModel, startIndex: Int, onClose: () -> Unit) {
 
 @Composable
 private fun ZoomablePhoto(vm: MainViewModel, p: PhotoRow, rotation: Int, onTap: () -> Unit) {
-    val image by produceState<ImageBitmap?>(null, p.key) {
-        value = withContext(Dispatchers.IO) {
+    // 0 = loading, 1 = full picture shown, 2 = couldn't load (tap the message to try again).
+    var status by remember(p.key) { mutableIntStateOf(0) }
+    var attempt by remember(p.key) { mutableIntStateOf(0) }
+    val image by produceState<ImageBitmap?>(null, p.key, attempt) {
+        status = 0
+        if (value == null) value = withContext(Dispatchers.IO) {
             vm.photoMiniThumb(p.chatId, p.messageId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
         }?.asImageBitmap()
-        vm.photoPath(p.chatId, p.messageId, full = true)?.let { path ->
-            withContext(Dispatchers.IO) { decodeSampled(path, 2560) }?.let { value = it.asImageBitmap() }
+        val full = vm.photoPath(p.chatId, p.messageId, full = true)?.let { path ->
+            withContext(Dispatchers.IO) { decodeSampled(path, 2560) }
         }
+        if (full != null) { value = full.asImageBitmap(); status = 1; return@produceState }
+        // The full size didn't come through; show the smaller version if there is one.
+        vm.photoPath(p.chatId, p.messageId, full = false)?.let { path ->
+            withContext(Dispatchers.IO) { decodeSampled(path, 2560) }
+        }?.let { value = it.asImageBitmap() }
+        status = 2
     }
-    var loadedFull by remember(p.key) { mutableStateOf(false) }
-    LaunchedEffect(image) { if (image != null && (image?.width ?: 0) > 100) loadedFull = true }
 
     var scale by remember(p.key) { mutableFloatStateOf(1f) }
     var offset by remember(p.key) { mutableStateOf(Offset.Zero) }
@@ -333,6 +381,12 @@ private fun ZoomablePhoto(vm: MainViewModel, p: PhotoRow, rotation: Int, onTap: 
                 },
             )
         }
-        if (!loadedFull) CircularProgressIndicator(color = Color.White)
+        when (status) {
+            0 -> CircularProgressIndicator(color = Color.White)
+            2 -> TextButton(
+                onClick = { attempt++ },
+                modifier = Modifier.background(Color(0x99000000), MaterialTheme.shapes.small),
+            ) { Text("Couldn't load the full photo. Tap to retry", color = Color.White) }
+        }
     }
 }

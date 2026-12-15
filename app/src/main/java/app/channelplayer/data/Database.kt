@@ -98,6 +98,9 @@ interface TrackDao {
     )
     fun search(query: String, chatId: Long = 0): Flow<List<TrackRow>>
 
+    @Query("SELECT chatId, messageId, title, artist, fileName, durationSec, date FROM tracks WHERE chatId = :chatId AND messageId = :messageId")
+    fun byKey(chatId: Long, messageId: Long): Flow<List<TrackRow>>
+
     @Query(
         "SELECT chatId, messageId, title, artist, fileName, durationSec, date FROM tracks " +
             "WHERE (:chatId = 0 OR chatId = :chatId) AND searchKey LIKE '%' || :query || '%'"
@@ -222,6 +225,9 @@ interface PhotoDao {
     )
     fun search(query: String, chatId: Long = 0): Flow<List<PhotoRow>>
 
+    @Query("SELECT chatId, messageId, caption, width, height, sizeBytes, date FROM photos WHERE chatId = :chatId AND messageId = :messageId")
+    fun byKey(chatId: Long, messageId: Long): Flow<List<PhotoRow>>
+
     @Query("SELECT miniThumb FROM photos WHERE chatId = :chatId AND messageId = :messageId")
     suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray?
 
@@ -254,6 +260,9 @@ interface VideoDao {
             "ORDER BY date DESC, messageId DESC"
     )
     fun search(query: String, chatId: Long = 0): Flow<List<VideoRow>>
+
+    @Query("SELECT chatId, messageId, title, fileName, durationSec, date, positionMs FROM videos WHERE chatId = :chatId AND messageId = :messageId")
+    fun byKey(chatId: Long, messageId: Long): Flow<List<VideoRow>>
 
     @Query(
         "SELECT chatId, messageId, title, fileName, durationSec, date, positionMs FROM videos " +

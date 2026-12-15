@@ -152,7 +152,9 @@ private fun ChatPicker(vm: MainViewModel, selected: Set<Long>, onDone: () -> Uni
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         } else {
             val shown = list.filter { (!channelsOnly || it.isChannel) && it.title.contains(query.trim(), ignoreCase = true) }
-            LazyColumn(Modifier.fillMaxSize()) {
+            val pickerState = androidx.compose.foundation.lazy.rememberLazyListState()
+            Box(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize(), state = pickerState) {
                 items(shown, key = { it.id }) { chat ->
                     val added = chat.id in selected
                     Row(
@@ -169,6 +171,8 @@ private fun ChatPicker(vm: MainViewModel, selected: Set<Long>, onDone: () -> Uni
                 }
                 if (shown.isEmpty()) item { Text("No matching chats.", Modifier.padding(16.dp)) }
                 item { Spacer(Modifier.height(24.dp)) }
+            }
+            ScrollJumpButtons(pickerState, Modifier.align(Alignment.CenterEnd))
             }
         }
     }

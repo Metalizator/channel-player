@@ -40,6 +40,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -69,6 +71,7 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
     val filter by vm.channelFilter.collectAsStateWithLifecycle()
 
     val counts by vm.videoCounts.collectAsStateWithLifecycle()
+    var mode by rememberSaveable { mutableIntStateOf(vm.prefs.viewMode("videos")) }
     val fmt = NumberFormat.getInstance()
     val selected = channels.firstOrNull { it.chatId == filter }
     val countText = when {
@@ -82,11 +85,12 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
             Row(verticalAlignment = Alignment.Bottom) {
                 Text("Videos", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                 Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                ViewModeButton(mode) { mode = it; vm.prefs.setViewMode("videos", it) }
             }
             OutlinedTextField(
                 value = query,
                 onValueChange = { vm.videoQuery.value = it },
-                placeholder = { Text("Search videos") },
+                placeholder = { Text("Search videos or paste a post link") },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) IconButton(onClick = { vm.videoQuery.value = "" }) { Icon(Icons.Default.Close, "Clear") }
@@ -107,8 +111,13 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
                 }
             }
         }
+    Box(Modifier.fillMaxSize()) {
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 160.dp),
+        columns = when (mode) {
+            0 -> GridCells.Adaptive(minSize = 160.dp)
+            1 -> GridCells.Adaptive(minSize = 320.dp)
+            else -> GridCells.Adaptive(minSize = 360.dp)
+        },
         contentPadding = PaddingValues(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -135,15 +144,17 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
                 )
             }
         }
-        items(videos, key = { it.key }) { v -> VideoCard(vm, v, videos, Modifier) }
+        items(videos, key = { it.key }) { v -> VideoCard(vm, v, videos, Modifier, asRow = mode == 2) }
         item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(72.dp)) }
+    }
+    ScrollJumpButtons(gridState, Modifier.align(Alignment.CenterEnd))
     }
     }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modifier: Modifier) {
+private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modifier: Modifier, asRow: Boolean = false) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val thumb by produceState<ImageBitmap?>(null, v.key) {
@@ -155,40 +166,58 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modi
             withContext(Dispatchers.IO) { BitmapFactory.decodeFile(path) }?.let { value = it.asImageBitmap() }
         }
     }
-    Box(modifier) {
-        Column(Modifier.combinedClickable(onClick = { vm.openVideo(context, v, list) }, onLongClick = { menu = true })) {
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                val t = thumb
-                if (t != null) Image(t, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                else Icon(Icons.Default.Movie, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (v.durationSec > 0) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(4.dp),
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
-                    ) {
-                        Text(
-                            formatDuration(v.durationSec * 1000L),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = androidx.compose.ui.graphics.Color.White,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
-                        )
-                    }
-                }
-                if (v.positionMs > 0 && v.progress > 0f) {
-                    LinearProgressIndicator(
-                        progress = { v.progress },
-                        modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).height(3.dp),
+    val picture: @Composable (Modifier) -> Unit = { m ->
+        Box(
+            m
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center,
+        ) {
+            val t = thumb
+            if (t != null) Image(t, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            else Icon(Icons.Default.Movie, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (v.durationSec > 0) {
+                Surface(
+                    color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                ) {
+                    Text(
+                        formatDuration(v.durationSec * 1000L),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = androidx.compose.ui.graphics.Color.White,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
                     )
                 }
             }
+            if (v.positionMs > 0 && v.progress > 0f) {
+                LinearProgressIndicator(
+                    progress = { v.progress },
+                    modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter).height(3.dp),
+                )
+            }
+        }
+    }
+    Box(modifier) {
+        if (asRow) {
+            Row(
+                Modifier.fillMaxWidth().combinedClickable(onClick = { vm.openVideo(context, v, list) }, onLongClick = { menu = true }),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                picture(Modifier.width(150.dp))
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(v.displayTitle, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM).format(java.util.Date(v.date * 1000L)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        } else Column(Modifier.combinedClickable(onClick = { vm.openVideo(context, v, list) }, onLongClick = { menu = true })) {
+            picture(Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
             Text(v.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
         }
