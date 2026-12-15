@@ -112,15 +112,33 @@ fun MainScreen(vm: MainViewModel) {
         photosGridState.scrollToItem(i, o)
     }
 
+    // After the photo viewer closes, the grid follows to the photo you swiped to.
+    var revealPhoto by remember { mutableIntStateOf(-1) }
+    LaunchedEffect(revealPhoto) {
+        if (revealPhoto >= 0) { photosGridState.reveal(revealPhoto); revealPhoto = -1 }
+    }
+    // After Now Playing closes, the music list follows to the track that is playing.
+    var revealTrack by remember { mutableStateOf(false) }
+    val channelsForOffset by vm.channels.collectAsStateWithLifecycle()
+    LaunchedEffect(revealTrack) {
+        if (!revealTrack) return@LaunchedEffect
+        val i = tracks.indexOfFirst { it.key == now.mediaId }
+        if (i >= 0) {
+            // The list starts with scan progress rows (and an empty-state row), then the tracks.
+            val before = channelsForOffset.count { !it.scanComplete } + if (channelsForOffset.isEmpty()) 1 else 0
+            libraryListState.reveal(before + i)
+        }
+        revealTrack = false
+    }
+
     if (photoViewerIndex >= 0) {
-        BackHandler { photoViewerIndex = -1 }
-        PhotoViewer(vm, photoViewerIndex, onClose = { photoViewerIndex = -1 })
+        PhotoViewer(vm, photoViewerIndex, onClose = { last -> photoViewerIndex = -1; revealPhoto = last })
         return
     }
 
     if (nowPlayingOpen) {
-        BackHandler { nowPlayingOpen = false }
-        NowPlayingScreen(vm, onClose = { nowPlayingOpen = false })
+        BackHandler { nowPlayingOpen = false; revealTrack = true }
+        NowPlayingScreen(vm, onClose = { nowPlayingOpen = false; revealTrack = true })
         return
     }
 

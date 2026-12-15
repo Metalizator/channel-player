@@ -110,3 +110,18 @@ fun ViewModeButton(mode: Int, onChange: (Int) -> Unit) {
         }
     }
 }
+
+/** Scrolls so item [index] is on screen, unless it already is. Leaves a little room above it. */
+suspend fun LazyListState.reveal(index: Int) {
+    if (index < 0) return
+    if (layoutInfo.visibleItemsInfo.any { it.index == index && it.offset >= 0 }) return
+    scrollToItem((index - 2).coerceAtLeast(0))
+}
+
+suspend fun LazyGridState.reveal(index: Int) {
+    if (index < 0) return
+    if (layoutInfo.visibleItemsInfo.any { it.index == index && it.offset.y >= 0 }) return
+    // Keep one row above the item visible, so it doesn't sit flush against the header.
+    val perRow = layoutInfo.visibleItemsInfo.map { it.row }.let { rows -> if (rows.isEmpty()) 1 else layoutInfo.visibleItemsInfo.count { it.row == rows.first() + 1 }.coerceAtLeast(1) }
+    scrollToItem((index - perRow).coerceAtLeast(0))
+}

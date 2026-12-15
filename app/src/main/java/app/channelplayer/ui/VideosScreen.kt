@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -72,6 +73,20 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
 
     val counts by vm.videoCounts.collectAsStateWithLifecycle()
     var mode by rememberSaveable { mutableIntStateOf(vm.prefs.viewMode("videos")) }
+    // When you swipe to another video in the player, the grid behind it follows along,
+    // so closing the player lands you on the last video you watched.
+    val now by vm.player.state.collectAsStateWithLifecycle()
+    var lastSeen by remember { mutableStateOf(now.mediaId) }
+    LaunchedEffect(now.mediaId) {
+        val id = now.mediaId ?: return@LaunchedEffect
+        // Only follow changes made while this tab is open, so opening the tab keeps your place.
+        if (id == lastSeen || !now.isVideo) return@LaunchedEffect
+        lastSeen = id
+        val i = videos.indexOfFirst { "v:" + it.key == id || it.key == id }
+        if (i < 0) return@LaunchedEffect
+        val before = if (resume.isNotEmpty() && query.isBlank()) 2 else 0
+        gridState.reveal(before + i)
+    }
     val fmt = NumberFormat.getInstance()
     val selected = channels.firstOrNull { it.chatId == filter }
     val countText = when {

@@ -220,13 +220,13 @@ fun decodeSampled(path: String, maxSide: Int): android.graphics.Bitmap? {
  * share, open the post in Telegram, and details.
  */
 @Composable
-fun PhotoViewer(vm: MainViewModel, startIndex: Int, onClose: () -> Unit) {
+fun PhotoViewer(vm: MainViewModel, startIndex: Int, onClose: (lastIndex: Int) -> Unit) {
     val photos by vm.photos.collectAsStateWithLifecycle()
     val channels by vm.channels.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    BackHandler(onBack = onClose)
-    if (photos.isEmpty()) { onClose(); return }
+    if (photos.isEmpty()) { onClose(0); return }
     val pager = rememberPagerState(initialPage = startIndex.coerceIn(0, photos.size - 1)) { photos.size }
+    BackHandler { onClose(pager.currentPage) }
     var chrome by remember { mutableStateOf(true) }
     var slideshow by remember { mutableStateOf(false) }
     var info by remember { mutableStateOf(false) }
@@ -252,7 +252,7 @@ fun PhotoViewer(vm: MainViewModel, startIndex: Int, onClose: () -> Unit) {
                 Modifier.fillMaxWidth().background(Color(0x99000000)).safeDrawingPadding().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
+                IconButton(onClick = { onClose(pager.currentPage) }) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
                 Text("${pager.currentPage + 1} / ${photos.size}", color = Color.White, modifier = Modifier.weight(1f))
                 IconButton(onClick = { rotations[current.key] = ((rotations[current.key] ?: 0) + 90) % 360; rotationTick++ }) {
                     Icon(Icons.Default.RotateRight, "Rotate", tint = Color.White)
