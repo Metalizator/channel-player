@@ -299,6 +299,7 @@ class VideoActivity : ComponentActivity() {
         val tools = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun tool(label: String, onClick: (TextView) -> Unit) = button(label, 14f, onClick).also { tools.addView(it) }
         tool("\u2304 Minimize") { minimize() }
+        tool("\u2630 Show in list") { connection.showInList.value = connection.state.value.mediaId; minimize() }
         tool("\uD83D\uDD12 Lock") { setLocked(true) }
         speedButton = tool("1.0\u00D7") { chooseSpeed() }
         sleepButton = tool("\u23F2 Sleep") { chooseSleep() }

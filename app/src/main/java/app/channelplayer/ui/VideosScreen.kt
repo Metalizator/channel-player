@@ -62,6 +62,7 @@ import app.channelplayer.data.SaveTarget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.NumberFormat
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.grid.LazyGridState) {
@@ -76,6 +77,23 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
     // When you swipe to another video in the player, the grid behind it follows along,
     // so closing the player lands you on the last video you watched.
     val now by vm.player.state.collectAsStateWithLifecycle()
+    // "Show in list" from the player: find the video, clearing the search or filter if they hide it.
+    val showInList by vm.player.showInList.collectAsStateWithLifecycle()
+    LaunchedEffect(showInList) {
+        val id = showInList ?: return@LaunchedEffect
+        var list = videos
+        var i = list.indexOfFirst { "v:" + it.key == id }
+        if (i < 0 && (query.isNotBlank() || filter != 0L)) {
+            vm.videoQuery.value = ""; vm.channelFilter.value = 0L
+            list = kotlinx.coroutines.withTimeoutOrNull(3_000) { vm.videos.first { l -> l.any { "v:" + it.key == id } } } ?: list
+            i = list.indexOfFirst { "v:" + it.key == id }
+        }
+        if (i >= 0) {
+            val before = if (vm.continueWatching.value.isNotEmpty() && vm.videoQuery.value.isBlank()) 2 else 0
+            gridState.reveal(before + i)
+        }
+        vm.player.showInList.value = null
+    }
     var lastSeen by remember { mutableStateOf(now.mediaId) }
     LaunchedEffect(now.mediaId) {
         val id = now.mediaId ?: return@LaunchedEffect

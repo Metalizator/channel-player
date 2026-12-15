@@ -259,6 +259,8 @@ class PlayerConnection(context: Context) {
     }
 
     /** True while the video should show in the small window inside the app. */
+    /** Set by "Show in list" in the video player; the Videos list scrolls to this item. */
+    val showInList = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
     val miniVideo = MutableStateFlow(false)
 
     fun playPause() = withController { if (it.isPlaying) it.pause() else { if (it.playbackState == Player.STATE_IDLE) it.prepare(); it.play() } }

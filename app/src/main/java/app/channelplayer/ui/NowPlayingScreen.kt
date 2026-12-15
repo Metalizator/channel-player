@@ -140,6 +140,7 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
             Box {
                 IconButton(onClick = { preloadMenu = true }) { Icon(Icons.Default.MoreVert, "More") }
                 DropdownMenu(preloadMenu, { preloadMenu = false }) {
+                    DropdownMenuItem(text = { Text("Show in list") }, onClick = { preloadMenu = false; onClose() })
                     now.mediaId?.let { id ->
                         DropdownMenuItem(text = { Text("Save this track to Music") }, onClick = {
                             preloadMenu = false

@@ -36,6 +36,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Image
@@ -268,6 +269,9 @@ fun PhotoViewer(vm: MainViewModel, startIndex: Int, onClose: (lastIndex: Int) ->
                     Icon(Icons.AutoMirrored.Filled.OpenInNew, "Open in Telegram", tint = Color.White)
                 }
                 IconButton(onClick = { info = true }) { Icon(Icons.Default.Info, "Details", tint = Color.White) }
+                IconButton(onClick = { onClose(pager.currentPage) }) {
+                    Icon(Icons.AutoMirrored.Filled.ViewList, "Show in list", tint = Color.White)
+                }
             }
             if (current.caption.isNotBlank()) {
                 Text(

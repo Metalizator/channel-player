@@ -85,6 +85,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.channelplayer.data.ChannelEntity
 import app.channelplayer.data.TrackRow
 import java.text.NumberFormat
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun MainScreen(vm: MainViewModel) {
@@ -122,7 +123,14 @@ fun MainScreen(vm: MainViewModel) {
     val channelsForOffset by vm.channels.collectAsStateWithLifecycle()
     LaunchedEffect(revealTrack) {
         if (!revealTrack) return@LaunchedEffect
-        val i = tracks.indexOfFirst { it.key == now.mediaId }
+        var list = tracks
+        var i = list.indexOfFirst { it.key == now.mediaId }
+        if (i < 0 && now.mediaId != null && !now.isVideo && (vm.query.value.isNotBlank() || vm.channelFilter.value != 0L)) {
+            // The track is hidden by the search or channel filter: clear them so it can be shown.
+            vm.query.value = ""; vm.channelFilter.value = 0L
+            list = kotlinx.coroutines.withTimeoutOrNull(3_000) { vm.tracks.first { l -> l.any { it.key == now.mediaId } } } ?: list
+            i = list.indexOfFirst { it.key == now.mediaId }
+        }
         if (i >= 0) {
             // The list starts with scan progress rows (and an empty-state row), then the tracks.
             val before = channelsForOffset.count { !it.scanComplete } + if (channelsForOffset.isEmpty()) 1 else 0
@@ -130,6 +138,9 @@ fun MainScreen(vm: MainViewModel) {
         }
         revealTrack = false
     }
+
+    val showVideoInList by vm.player.showInList.collectAsStateWithLifecycle()
+    LaunchedEffect(showVideoInList) { if (showVideoInList != null) tab = 3 }
 
     if (photoViewerIndex >= 0) {
         PhotoViewer(vm, photoViewerIndex, onClose = { last -> photoViewerIndex = -1; revealPhoto = last })
