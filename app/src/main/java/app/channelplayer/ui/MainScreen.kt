@@ -156,11 +156,19 @@ fun MainScreen(vm: MainViewModel) {
     Scaffold(
         bottomBar = {
             Column {
-                MiniVideo(vm)
+                // Long-press the mini player (or the mini video) to find what's playing in its list.
+                val findInList = {
+                    val id = now.mediaId
+                    if (id != null) {
+                        if (now.isVideo) vm.player.showInList.value = id
+                        else { tab = 0; revealTrack = true }
+                    }
+                }
+                MiniVideo(vm, onFind = findInList)
                 if (now.mediaId != null) MiniPlayer(vm, onOpen = {
                     if (now.isVideo) context.startActivity(android.content.Intent(context, VideoActivity::class.java))
                     else nowPlayingOpen = true
-                })
+                }, onFind = findInList)
                 NavigationBar {
                     NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.LibraryMusic, null) }, label = { Text("Music") })
                     NavigationBarItem(tab == 3, { tab = 3 }, { Icon(Icons.Default.Movie, null) }, label = { Text("Videos") })
@@ -355,16 +363,21 @@ fun Thumb(vm: MainViewModel, t: TrackRow, modifier: Modifier) {
 }
 
 @Composable
-private fun MiniPlayer(vm: MainViewModel, onOpen: () -> Unit) {
+@OptIn(ExperimentalFoundationApi::class)
+private fun MiniPlayer(vm: MainViewModel, onOpen: () -> Unit, onFind: () -> Unit) {
     val now by vm.player.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val offset = remember { Animatable(0f) }
     val density = LocalDensity.current
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     Surface(
         tonalElevation = 3.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .combinedClickable(onClick = onOpen, onLongClick = {
+                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                onFind()
+            })
             .pointerInput(Unit) {
                 val threshold = with(density) { 72.dp.toPx() }
                 detectHorizontalDragGestures(
@@ -496,7 +509,8 @@ private fun RememberScroll(
  */
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun MiniVideo(vm: MainViewModel) {
+@OptIn(ExperimentalFoundationApi::class)
+private fun MiniVideo(vm: MainViewModel, onFind: () -> Unit) {
     val show by vm.player.miniVideo.collectAsStateWithLifecycle()
     val now by vm.player.state.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -523,7 +537,14 @@ private fun MiniVideo(vm: MainViewModel) {
                 modifier = Modifier.fillMaxSize(),
             )
             // A transparent layer on top so taps open the full player instead of reaching the video view.
-            Box(Modifier.fillMaxSize().clickable { context.startActivity(android.content.Intent(context, VideoActivity::class.java)) })
+            val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+            Box(Modifier.fillMaxSize().combinedClickable(
+                onClick = { context.startActivity(android.content.Intent(context, VideoActivity::class.java)) },
+                onLongClick = {
+                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    onFind()
+                },
+            ))
             Row(Modifier.align(Alignment.TopEnd)) {
                 IconButton(onClick = { vm.player.playPause() }) {
                     Icon(if (now.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, "Play or pause", tint = androidx.compose.ui.graphics.Color.White)

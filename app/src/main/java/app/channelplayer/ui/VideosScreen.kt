@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -177,7 +178,7 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
                 )
             }
         }
-        items(videos, key = { it.key }) { v -> VideoCard(vm, v, videos, Modifier, asRow = mode == 2) }
+        items(videos, key = { it.key }) { v -> VideoCard(vm, v, videos, Modifier, asRow = mode == 2, playing = now.mediaId == "v:" + v.key) }
         item(span = { GridItemSpan(maxLineSpan) }) { Spacer(Modifier.height(72.dp)) }
     }
     ScrollJumpButtons(gridState, Modifier.align(Alignment.CenterEnd))
@@ -187,7 +188,7 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modifier: Modifier, asRow: Boolean = false) {
+private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modifier: Modifier, asRow: Boolean = false, playing: Boolean = false) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
     val thumb by produceState<ImageBitmap?>(null, v.key) {
@@ -204,6 +205,8 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modi
             m
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(10.dp))
+                // The video that's playing gets a colored frame, so it's easy to spot.
+                .then(if (playing) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(10.dp)) else Modifier)
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
@@ -252,7 +255,10 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modi
         } else Column(Modifier.combinedClickable(onClick = { vm.openVideo(context, v, list) }, onLongClick = { menu = true })) {
             picture(Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
-            Text(v.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                v.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
+                color = if (playing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
         }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem(text = { Text("Play") }, onClick = { menu = false; vm.openVideo(context, v, list) })
