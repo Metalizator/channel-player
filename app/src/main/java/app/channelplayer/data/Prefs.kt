@@ -130,5 +130,14 @@ class Prefs(context: Context) {
         get() = sp.getStringSet("claimed_playlists", emptySet()) ?: emptySet()
         set(value) = sp.edit().putStringSet("claimed_playlists", value).apply()
 
+    private val _pinnedPlaylists = MutableStateFlow(sp.getStringSet("pinned_playlists", emptySet())?.toSet() ?: emptySet())
+    /** Playlists shown at the top of the list. */
+    val pinnedPlaylists: StateFlow<Set<String>> = _pinnedPlaylists
+
+    fun setPinnedPlaylists(value: Set<String>) {
+        sp.edit().putStringSet("pinned_playlists", value).apply()
+        _pinnedPlaylists.value = value
+    }
+
     fun clear() = sp.edit().clear().commit()
 }

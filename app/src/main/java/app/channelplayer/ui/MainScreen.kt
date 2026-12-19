@@ -209,6 +209,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
     val playlist by vm.playlist.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     var playlistMenu by remember { mutableStateOf(false) }
+    val pinned by vm.pinnedPlaylists.collectAsStateWithLifecycle()
     var nameDialog by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
     when (nameDialog) {
@@ -247,7 +248,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                             DropdownMenuItem(text = { Text("New playlist…") }, onClick = { playlistMenu = false; nameDialog = "new" })
                             playlists.forEach { p ->
                                 DropdownMenuItem(
-                                    text = { Text("${p.name} · ${p.matched}") },
+                                    text = { Text((if (p.name in pinned) "📌 " else "") + "${p.name} · ${p.matched}") },
                                     onClick = { playlistMenu = false; vm.playlist.value = p.name },
                                 )
                             }
@@ -263,6 +264,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                             trailingIcon = { Icon(Icons.Default.Close, "Show all songs") },
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        TextButton(onClick = { vm.togglePin(name) }) { Text(if (name in pinned) "Unpin" else "Pin") }
                         TextButton(onClick = { nameDialog = "rename" }) { Text("Rename") }
                         TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
                     }
@@ -313,7 +315,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
         }
         if (tracks.isNotEmpty()) {
             ExtendedFloatingActionButton(
-                onClick = { vm.shuffleVisible() },
+                onClick = { vm.shuffleVisible(tracks) },
                 icon = { Icon(Icons.Default.Shuffle, null) },
                 text = { Text(if (query.isBlank() && filter == 0L && playlist == null) "Shuffle all" else "Shuffle these") },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),

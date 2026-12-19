@@ -72,6 +72,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The playlist shown in Music instead of the whole library, or null. */
     val playlist = MutableStateFlow<String?>(null)
     val playlists: StateFlow<List<app.channelplayer.data.PlaylistEntity>> = c.db.playlists().all()
+        .combine(c.prefs.pinnedPlaylists) { list, pinned -> list.sortedByDescending { it.name in pinned } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val tracks: StateFlow<List<TrackRow>> = combine(query.debounce(150), channelFilter, playlist) { q, ch, pl -> Triple(q, ch, pl) }
@@ -447,15 +448,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (n.isNotEmpty()) { c.playlists.create(n); playlist.value = n }
     }
 
+    val pinnedPlaylists = c.prefs.pinnedPlaylists
+
+    fun togglePin(name: String) {
+        val now = c.prefs.pinnedPlaylists.value
+        c.prefs.setPinnedPlaylists(if (name in now) now - name else now + name)
+    }
+
     fun renamePlaylist(old: String, new: String) = viewModelScope.launch {
         val n = new.trim()
         if (n.isEmpty()) return@launch
-        if (c.playlists.rename(old, n)) { if (playlist.value == old) playlist.value = n }
+        if (c.playlists.rename(old, n)) {
+            if (playlist.value == old) playlist.value = n
+            val pins = c.prefs.pinnedPlaylists.value
+            if (old in pins) c.prefs.setPinnedPlaylists(pins - old + n)
+        }
         else toast.value = "There's already a playlist called $n"
     }
 
     fun deletePlaylist(name: String) = viewModelScope.launch {
         c.playlists.delete(name)
+        c.prefs.setPinnedPlaylists(c.prefs.pinnedPlaylists.value - name)
         if (playlist.value == name) playlist.value = null
         toast.value = "Deleted $name"
     }
@@ -465,11 +478,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { c.playlists.refreshQuietly() }
     }
 
-    fun shuffleVisible() = viewModelScope.launch {
-        player.shuffleAll(
-            if (playlist.value != null) tracks.value
-            else c.db.tracks().searchOnce(query.value.trim().lowercase(), channelFilter.value)
-        )
+    /** Shuffles exactly what the Music list shows: a playlist, a search, a channel, or everything. */
+    fun shuffleVisible(shown: List<TrackRow>) = viewModelScope.launch {
+        val pl = playlist.value
+        val list = when {
+            pl != null -> shown
+            else -> c.db.tracks().searchOnce(query.value.trim().lowercase(), channelFilter.value)
+        }
+        if (list.isEmpty()) return@launch
+        player.shuffleAll(list)
+        if (pl != null) toast.value = "Shuffling ${list.size} songs from $pl"
     }
 
     fun playFrom(list: List<TrackRow>, index: Int) = player.play(list, index)
