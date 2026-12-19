@@ -374,10 +374,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Playlists ----------
 
-    fun connectPoweramp() {
-        if (!c.playlists.powerampInstalled()) { toast.value = "Poweramp isn't installed on this phone"; return }
-        if (!c.playlists.askPowerampPermission()) toast.value = "Couldn't reach Poweramp. Open it once and try again."
-        else toast.value = "Allow access in Poweramp, then tap Refresh playlists"
+    fun connectPoweramp(activity: android.content.Context) = viewModelScope.launch {
+        val pl = c.playlists
+        if (!pl.powerampInstalled()) { toast.value = "Poweramp isn't installed on this phone"; return@launch }
+        if (pl.hasPowerampAccess()) { toast.value = "Poweramp is already connected. " + pl.refresh(); return@launch }
+        if (!pl.askPowerampPermission(activity)) {
+            toast.value = "Couldn't reach Poweramp. Open Poweramp once, come back and tap Connect again."
+            return@launch
+        }
+        // Wait for the answer in Poweramp, then bring the playlists in right away.
+        repeat(45) {
+            kotlinx.coroutines.delay(2_000)
+            if (pl.hasPowerampAccess()) {
+                toast.value = "Poweramp connected. " + pl.refresh()
+                return@launch
+            }
+        }
+        toast.value = "Poweramp didn't answer. Open Poweramp and start a song, then come back and tap Connect again."
     }
 
     fun refreshPlaylists() = viewModelScope.launch { toast.value = c.playlists.refresh() }

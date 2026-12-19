@@ -24,23 +24,43 @@ class Playlists(
     private val _message = MutableStateFlow("")
     val message: StateFlow<String> = _message
 
-    /** Asks Poweramp to let this app read its playlists. Poweramp shows the question; it must be installed. */
-    fun askPowerampPermission(): Boolean {
-        val intent = Intent(ACTION_ASK_FOR_DATA_PERMISSION)
-            .setComponent(ComponentName(POWERAMP, POWERAMP_API_ACTIVITY))
-            .putExtra("pak", context.packageName)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return try {
-            context.startActivity(intent)
-            true
-        } catch (_: Exception) {
-            try {
-                context.sendBroadcast(Intent(ACTION_ASK_FOR_DATA_PERMISSION).setPackage(POWERAMP).putExtra("pak", context.packageName))
-                true
-            } catch (_: Exception) {
-                false
-            }
+    /**
+     * Asks Poweramp to let this app read its playlists. Poweramp only answers while it is running, so this
+     * first wakes it with a direct message to its API receiver, then asks again from the visible screen.
+     */
+    suspend fun askPowerampPermission(activity: Context): Boolean {
+        var reached = false
+        try {
+            context.sendBroadcast(
+                Intent(ACTION_ASK_FOR_DATA_PERMISSION)
+                    .setComponent(ComponentName(POWERAMP, POWERAMP_API_RECEIVER))
+                    .putExtra("pak", context.packageName),
+            )
+            reached = true
+        } catch (e: Exception) {
+            Log.w(TAG, "broadcast to Poweramp failed", e)
         }
+        kotlinx.coroutines.delay(1_500)
+        if (hasPowerampAccess()) return true
+        try {
+            activity.startActivity(
+                Intent(ACTION_ASK_FOR_DATA_PERMISSION)
+                    .setComponent(ComponentName(POWERAMP, POWERAMP_API_ACTIVITY))
+                    .putExtra("pak", context.packageName),
+            )
+            reached = true
+        } catch (e: Exception) {
+            Log.w(TAG, "starting Poweramp API activity failed", e)
+        }
+        return reached
+    }
+
+    /** True once Poweramp lets us read its data. */
+    fun hasPowerampAccess(): Boolean = try {
+        context.contentResolver.query(Uri.parse("content://$POWERAMP_AUTHORITY/playlists"), null, null, null, null)
+            ?.use { true } ?: false
+    } catch (_: Exception) {
+        false
     }
 
     fun powerampInstalled(): Boolean = try {
@@ -220,6 +240,7 @@ class Playlists(
         const val POWERAMP = "com.maxmpz.audioplayer"
         private const val POWERAMP_AUTHORITY = "com.maxmpz.audioplayer.data"
         private const val POWERAMP_API_ACTIVITY = "com.maxmpz.audioplayer.PowerampAPIActivity"
+        private const val POWERAMP_API_RECEIVER = "com.maxmpz.audioplayer.player.PowerampAPIReceiver"
         private const val ACTION_ASK_FOR_DATA_PERMISSION = "com.maxmpz.audioplayer.ACTION_ASK_FOR_DATA_PERMISSION"
     }
 }

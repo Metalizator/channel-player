@@ -244,6 +244,7 @@ private fun FolderSyncSection(vm: MainViewModel) {
 
 @Composable
 private fun PlaylistsSection(vm: MainViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val message by vm.playlistMessage.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     Text("Playlists", style = MaterialTheme.typography.titleMedium)
@@ -254,7 +255,7 @@ private fun PlaylistsSection(vm: MainViewModel) {
         style = MaterialTheme.typography.bodyMedium,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { vm.connectPoweramp() }) { Text("Connect Poweramp") }
+        OutlinedButton(onClick = { vm.connectPoweramp(context) }) { Text("Connect Poweramp") }
         Button(onClick = { vm.refreshPlaylists() }) { Text("Refresh playlists") }
     }
     val text = message.ifBlank { if (playlists.isEmpty()) "" else "${playlists.size} playlists." }
