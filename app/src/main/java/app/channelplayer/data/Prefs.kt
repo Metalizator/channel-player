@@ -125,5 +125,10 @@ class Prefs(context: Context) {
         get() = sp.getInt("app_lock_after", 0)
         set(value) = sp.edit().putInt("app_lock_after", value).apply()
 
+    /** Imported playlist names that were edited, renamed or deleted in the app, so a re-import doesn't bring them back. */
+    var claimedPlaylists: Set<String>
+        get() = sp.getStringSet("claimed_playlists", emptySet()) ?: emptySet()
+        set(value) = sp.edit().putStringSet("claimed_playlists", value).apply()
+
     fun clear() = sp.edit().clear().commit()
 }

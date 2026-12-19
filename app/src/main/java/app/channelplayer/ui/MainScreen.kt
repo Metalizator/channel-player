@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -95,6 +96,7 @@ fun MainScreen(vm: MainViewModel) {
     var photoViewerIndex by rememberSaveable { mutableIntStateOf(-1) }
     val now by vm.player.state.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
+    AddToPlaylistDialog(vm)
 
     // Lists live here, not inside each tab, so switching tabs keeps their scroll position.
     // The position is also saved, so the lists reopen where you left them after a restart.
@@ -207,6 +209,23 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
     val playlist by vm.playlist.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     var playlistMenu by remember { mutableStateOf(false) }
+    var nameDialog by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    when (nameDialog) {
+        "new" -> PlaylistNameDialog("New playlist", "", "Create") { n -> nameDialog = null; if (n != null) vm.createPlaylist(n) }
+        "rename" -> playlist?.let { old ->
+            PlaylistNameDialog("Rename playlist", old, "Rename") { n -> nameDialog = null; if (n != null) vm.renamePlaylist(old, n) }
+        }
+    }
+    if (confirmDelete) playlist?.let { name ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete \"$name\"?") },
+            text = { Text("Only the playlist is deleted. The songs stay in your channels.") },
+            confirmButton = { TextButton(onClick = { confirmDelete = false; vm.deletePlaylist(name) }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        )
+    }
     val countText = when {
         playlist != null -> "${fmt.format(tracks.size)} songs"
         query.isNotBlank() -> "${fmt.format(tracks.size)} results" + (selected?.let { " in ${it.title}" } ?: "")
@@ -221,13 +240,14 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text("Music", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                     Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (playlists.isNotEmpty()) Box {
+                    Box {
                         IconButton(onClick = { playlistMenu = true }) { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, "Playlists") }
                         DropdownMenu(playlistMenu, { playlistMenu = false }) {
                             DropdownMenuItem(text = { Text("All songs") }, onClick = { playlistMenu = false; vm.playlist.value = null })
+                            DropdownMenuItem(text = { Text("New playlist…") }, onClick = { playlistMenu = false; nameDialog = "new" })
                             playlists.forEach { p ->
                                 DropdownMenuItem(
-                                    text = { Text("${p.name} · ${p.matched}" + if (p.matched < p.total) " of ${p.total}" else "") },
+                                    text = { Text("${p.name} · ${p.matched}") },
                                     onClick = { playlistMenu = false; vm.playlist.value = p.name },
                                 )
                             }
@@ -235,12 +255,17 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                     }
                 }
                 playlist?.let { name ->
-                    FilterChip(
-                        true,
-                        { vm.playlist.value = null },
-                        { Text("Playlist: $name", maxLines = 1) },
-                        trailingIcon = { Icon(Icons.Default.Close, "Show all songs") },
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(
+                            true,
+                            { vm.playlist.value = null },
+                            { Text("Playlist: $name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = { Icon(Icons.Default.Close, "Show all songs") },
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        TextButton(onClick = { nameDialog = "rename" }) { Text("Rename") }
+                        TextButton(onClick = { confirmDelete = true }) { Text("Delete") }
+                    }
                 }
                 OutlinedTextField(
                     value = query,
@@ -365,6 +390,10 @@ fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> U
             DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menu = false; vm.player.addToQueue(t); vm.toast.value = "Added to queue" })
             DropdownMenuItem(text = { Text("Preload (download now)") }, onClick = { menu = false; vm.preload(t) })
             DropdownMenuItem(text = { Text("Save to Music") }, onClick = { menu = false; vm.saveTrack(t) })
+            DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { menu = false; vm.addToPlaylistKey.value = t.key })
+            vm.playlist.value?.let { pl ->
+                DropdownMenuItem(text = { Text("Remove from this playlist") }, onClick = { menu = false; vm.removeFromPlaylist(pl, t.key) })
+            }
         }
     }
 }

@@ -78,12 +78,16 @@ class Playlists(
         val fromPoweramp = readPoweramp()
         when {
             fromPoweramp == null && powerampInstalled() -> notes += "Poweramp hasn't allowed access yet"
-            fromPoweramp != null -> found += fromPoweramp.map { (name, entries) -> index.toPlaylist(name, "poweramp", entries) }
+            fromPoweramp != null -> found += fromPoweramp.map { (name, entries) -> index.toPlaylist(cleanName(name), "poweramp", entries) }
         }
         val fromFiles = readM3uFiles()
         // A Poweramp playlist wins over an exported file with the same name.
-        found += fromFiles.filter { (name, _) -> found.none { it.name == name } }.map { (name, entries) -> index.toPlaylist(name, "m3u", entries) }
+        found += fromFiles.filter { (name, _) -> found.none { it.name == cleanName(name) } }.map { (name, entries) -> index.toPlaylist(cleanName(name), "m3u", entries) }
 
+        // Playlists you edited in the app are the app's own now; an import never overwrites them.
+        val claimed = prefs.claimedPlaylists
+        val own = db.playlists().appNames().toSet()
+        found.removeAll { it.name in claimed || it.name in own }
         db.playlists().upsertAll(found)
         if (fromPoweramp != null) db.playlists().deleteMissing("poweramp", found.filter { it.source == "poweramp" }.map { it.name } + "\u0000")
         db.playlists().deleteMissing("m3u", found.filter { it.source == "m3u" }.map { it.name } + "\u0000")
@@ -98,6 +102,58 @@ class Playlists(
     suspend fun refreshQuietly() {
         try { refresh() } catch (e: Exception) { Log.w(TAG, "playlist refresh failed", e) }
     }
+
+    // ---------- Editing in the app ----------
+
+    /** Turns an imported playlist into the app's own, so re-imports leave your changes alone. */
+    private suspend fun own(p: PlaylistEntity): PlaylistEntity {
+        if (p.source != "app") prefs.claimedPlaylists = prefs.claimedPlaylists + p.name
+        return p.copy(source = "app")
+    }
+
+    /** Adds a track; creates the playlist if it doesn't exist. Returns false if it was already there. */
+    suspend fun addTrack(name: String, key: String): Boolean {
+        val p = db.playlists().get(name)
+        if (p == null) {
+            db.playlists().upsert(PlaylistEntity(name, "app", key, 1, 1, System.currentTimeMillis()))
+            return true
+        }
+        val keys = p.keys.split('\n').filter { it.isNotBlank() }
+        if (key in keys) return false
+        db.playlists().upsert(own(p).copy(keys = (keys + key).joinToString("\n"), total = p.total + 1, matched = p.matched + 1, updated = System.currentTimeMillis()))
+        return true
+    }
+
+    suspend fun removeTrack(name: String, key: String) {
+        val p = db.playlists().get(name) ?: return
+        val keys = p.keys.split('\n').filter { it.isNotBlank() && it != key }
+        db.playlists().upsert(own(p).copy(keys = keys.joinToString("\n"), total = maxOf(p.total - 1, keys.size), matched = keys.size, updated = System.currentTimeMillis()))
+    }
+
+    suspend fun create(name: String) {
+        if (db.playlists().get(name) == null) db.playlists().upsert(PlaylistEntity(name, "app", "", 0, 0, System.currentTimeMillis()))
+    }
+
+    /** Returns false if another playlist already has the new name. */
+    suspend fun rename(old: String, new: String): Boolean {
+        if (old == new) return true
+        if (db.playlists().get(new) != null) return false
+        val p = db.playlists().get(old) ?: return false
+        val owned = own(p)
+        db.playlists().delete(old)
+        db.playlists().upsert(owned.copy(name = new, updated = System.currentTimeMillis()))
+        return true
+    }
+
+    suspend fun delete(name: String) {
+        val p = db.playlists().get(name) ?: return
+        own(p)
+        db.playlists().delete(name)
+    }
+
+    /** Drops what exporters add to file names, like "Gym (imported 2024-05-01)" or "Gym_imported". */
+    private fun cleanName(name: String): String =
+        name.replace(Regex("(?i)[\\s_\\-]*[(\\[]?\\s*imported\\b.*$"), "").trim().ifBlank { name }
 
     // ---------- Poweramp ----------
 

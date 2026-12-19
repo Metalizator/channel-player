@@ -375,6 +375,15 @@ interface PlaylistDao {
     @Upsert
     suspend fun upsertAll(list: List<PlaylistEntity>)
 
+    @Upsert
+    suspend fun upsert(p: PlaylistEntity)
+
+    @Query("DELETE FROM playlists WHERE name = :name")
+    suspend fun delete(name: String)
+
+    @Query("SELECT name FROM playlists WHERE source = 'app'")
+    suspend fun appNames(): List<String>
+
     @Query("DELETE FROM playlists WHERE source = :source AND name NOT IN (:keep)")
     suspend fun deleteMissing(source: String, keep: List<String>)
 }

@@ -142,6 +142,10 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
                 DropdownMenu(preloadMenu, { preloadMenu = false }) {
                     DropdownMenuItem(text = { Text("Show in list") }, onClick = { preloadMenu = false; onClose() })
                     now.mediaId?.let { id ->
+                        if (!now.isVideo) DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = {
+                            preloadMenu = false
+                            vm.addToPlaylistKey.value = id
+                        })
                         DropdownMenuItem(text = { Text("Save this track to Music") }, onClick = {
                             preloadMenu = false
                             val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(id)

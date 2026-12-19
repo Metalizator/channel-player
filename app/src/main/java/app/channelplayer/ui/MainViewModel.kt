@@ -428,6 +428,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshPlaylists() = viewModelScope.launch { toast.value = c.playlists.refresh() }
 
+    /** The track waiting for the "Add to playlist" dialog, or null when it's closed. */
+    val addToPlaylistKey = MutableStateFlow<String?>(null)
+
+    fun addToPlaylist(name: String, key: String) = viewModelScope.launch {
+        val n = name.trim()
+        if (n.isEmpty()) return@launch
+        toast.value = if (c.playlists.addTrack(n, key)) "Added to $n" else "Already in $n"
+    }
+
+    fun removeFromPlaylist(name: String, key: String) = viewModelScope.launch {
+        c.playlists.removeTrack(name, key)
+        toast.value = "Removed from $name"
+    }
+
+    fun createPlaylist(name: String) = viewModelScope.launch {
+        val n = name.trim()
+        if (n.isNotEmpty()) { c.playlists.create(n); playlist.value = n }
+    }
+
+    fun renamePlaylist(old: String, new: String) = viewModelScope.launch {
+        val n = new.trim()
+        if (n.isEmpty()) return@launch
+        if (c.playlists.rename(old, n)) { if (playlist.value == old) playlist.value = n }
+        else toast.value = "There's already a playlist called $n"
+    }
+
+    fun deletePlaylist(name: String) = viewModelScope.launch {
+        c.playlists.delete(name)
+        if (playlist.value == name) playlist.value = null
+        toast.value = "Deleted $name"
+    }
+
     init {
         // Poweramp playlists change outside the app; read them again each time the app opens.
         viewModelScope.launch { c.playlists.refreshQuietly() }
