@@ -67,6 +67,8 @@
             </intent-filter>
         </service>
 
+        <receiver android:name=".sync.SyncPauseReceiver" android:exported="false" />
+
         <!-- Background folder sync shows a notification while it uploads or downloads. -->
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"

@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.filter
@@ -50,15 +51,32 @@ class FolderSync(
     private val telegram: Telegram,
     private val library: LibraryRepository,
 ) {
-    data class Status(val running: Boolean = false, val message: String = "")
+    data class Status(val running: Boolean = false, val message: String = "", val stopping: Boolean = false)
 
     private val _status = MutableStateFlow(Status(message = prefs.syncLastResult))
     val status: StateFlow<Status> = _status
     private val mutex = Mutex()
+    private val stopRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Stops after the files being copied right now are done, and keeps sync paused until [resume]. */
+    fun pause() {
+        prefs.syncPaused = true
+        if (_status.value.running) {
+            stopRequested.set(true)
+            _status.value = _status.value.copy(stopping = true, message = "Pausing after the files in progress finish…")
+        } else {
+            finish("Paused. Tap Resume to continue.")
+        }
+    }
+
+    fun resume() {
+        prefs.syncPaused = false
+    }
 
     private data class LocalFile(val path: String, val name: String, val uri: Uri, val size: Long)
 
     private fun say(text: String) {
+        if (stopRequested.get()) return
         _status.value = Status(running = true, message = text)
     }
 
@@ -68,7 +86,7 @@ class FolderSync(
             val done = runLocked()
             done
         } catch (e: kotlinx.coroutines.CancellationException) {
-            finish("Paused. It will continue on the next run.")
+            finish("Interrupted (for example Wi-Fi dropped). It continues where it stopped on the next run.")
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "sync failed", e)
@@ -84,6 +102,8 @@ class FolderSync(
     }
 
     private suspend fun runLocked(): Boolean {
+        stopRequested.set(false)
+        if (prefs.syncPaused) return true.also { finish("Paused. Tap Resume to continue.") }
         val folder = prefs.syncFolder?.let(Uri::parse) ?: return true.also { finish("Choose a folder first.") }
         val chatId = prefs.syncChat.takeIf { it != 0L } ?: return true.also { finish("Choose a channel first.") }
         if (!hasFolderAccess(folder)) return true.also { finish("The app lost access to the folder. Choose it again in Settings.") }
@@ -118,22 +138,47 @@ class FolderSync(
         var downloaded = 0
         var failed = 0
 
+        // Files from an upload that was cut off (app closed or updated) are finished by Telegram itself
+        // when it starts again, so don't post them a second time. Old leftovers are cleaned up.
+        val inFlight = HashSet<String>()
+        File(context.cacheDir, "sync-upload").listFiles()?.forEach { f ->
+            if (System.currentTimeMillis() - f.lastModified() < 6 * 3600_000L) inFlight += f.name.lowercase() else f.delete()
+        }
+
         // 1. Phone → channel
-        val toUpload = local.filter { it.path !in pairedPaths }
+        val toUpload = local.filter { it.path !in pairedPaths && it.name.replace('/', '_').lowercase() !in inFlight }
         if (toUpload.isNotEmpty() && !canPost) {
             finish("Can't post to ${channel.title}: you need to be its owner or an admin who can post.")
         } else {
-            for ((i, f) in toUpload.withIndex()) {
-                if (!networkAllowed()) return false.also { finish(summary(uploaded, downloaded, failed) + " Waiting for Wi-Fi.") }
-                say("Uploading ${i + 1} of ${toUpload.size}: ${f.name}")
-                val message = upload(chatId, f)
-                if (message != null) {
-                    library.addMessage(message)
-                    db.sync().upsert(SyncEntity(f.path, chatId, message.id, f.size, 0, System.currentTimeMillis()))
-                    pairedMessages += message.id
-                    uploaded++
-                } else failed++
+            val next = java.util.concurrent.atomic.AtomicInteger(0)
+            val ok = java.util.concurrent.atomic.AtomicInteger(0)
+            val bad = java.util.concurrent.atomic.AtomicInteger(0)
+            var noNetwork = false
+            // Several files at once: most of the time goes to waiting on Telegram, not to the phone.
+            coroutineScope {
+                repeat(PARALLEL_UPLOADS) {
+                    launch {
+                        while (!stopRequested.get()) {
+                            if (!networkAllowed()) { noNetwork = true; break }
+                            val i = next.getAndIncrement()
+                            if (i >= toUpload.size) break
+                            val f = toUpload[i]
+                            say("Uploading: ${ok.get() + bad.get()} of ${toUpload.size} done · ${f.name}")
+                            val message = upload(chatId, f)
+                            if (message != null) {
+                                library.addMessage(message)
+                                db.sync().upsert(SyncEntity(f.path, chatId, message.id, f.size, 0, System.currentTimeMillis()))
+                                synchronized(pairedMessages) { pairedMessages += message.id }
+                                ok.incrementAndGet()
+                            } else bad.incrementAndGet()
+                        }
+                    }
+                }
             }
+            uploaded = ok.get()
+            failed += bad.get()
+            if (stopRequested.get()) return true.also { finish(summary(uploaded, downloaded, failed) + " Paused. Tap Resume to continue.") }
+            if (noNetwork) return false.also { finish(summary(uploaded, downloaded, failed) + " Waiting for Wi-Fi.") }
         }
 
         // 2. Channel → phone
@@ -146,6 +191,7 @@ class FolderSync(
                 .filter { mode == 2 || it.date >= since }
                 .sortedBy { it.date }
             for ((i, t) in toDownload.withIndex()) {
+                if (stopRequested.get()) return true.also { finish(summary(uploaded, downloaded, failed) + " Paused. Tap Resume to continue.") }
                 if (!networkAllowed()) return false.also { finish(summary(uploaded, downloaded, failed) + " Waiting for Wi-Fi.") }
                 if (freeBytes() < t.sizeBytes * 2 + 300L * 1024 * 1024) {
                     finish(summary(uploaded, downloaded, failed) + " Stopped: the phone is almost out of space.")
@@ -173,6 +219,37 @@ class FolderSync(
             if (down > 0) "$down downloaded" else null,
             if (failed > 0) "$failed failed (will retry)" else null,
         ).joinToString(", ") + "."
+    }
+
+    // ---------- Duplicates ----------
+
+    /** Posts in the channel with the same file name and size. The oldest of each group is kept. */
+    data class Duplicate(val name: String, val keep: Long, val extra: List<Long>)
+
+    suspend fun findDuplicates(chatId: Long): List<Duplicate> =
+        db.tracks().allFor(chatId)
+            .filter { it.fileName.isNotBlank() && it.sizeBytes > 0 }
+            .groupBy { it.fileName.lowercase() to it.sizeBytes }
+            .values
+            .filter { it.size > 1 }
+            .map { group ->
+                val sorted = group.sortedBy { it.messageId }
+                Duplicate(sorted.first().fileName, sorted.first().messageId, sorted.drop(1).map { it.messageId })
+            }
+            .sortedBy { it.name.lowercase() }
+
+    /** Deletes the extra copies from the channel. Returns how many posts were deleted. */
+    suspend fun deleteDuplicates(chatId: Long, dups: List<Duplicate>): Int {
+        var deleted = 0
+        for (d in dups) for (old in d.extra) db.sync().repoint(chatId, old, d.keep)
+        for (chunk in dups.flatMap { it.extra }.chunked(100)) {
+            val r = telegram.client.deleteMessages(chatId, chunk.toLongArray(), true)
+            if (r is TdlResult.Success) {
+                db.tracks().delete(chatId, chunk)
+                deleted += chunk.size
+            }
+        }
+        return deleted
     }
 
     // ---------- Phone side ----------
@@ -344,6 +421,7 @@ class FolderSync(
 
     companion object {
         private const val TAG = "FolderSync"
+        private const val PARALLEL_UPLOADS = 3
         val MUSIC_EXTENSIONS = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "alac", "aiff", "aif", "ape", "mka")
         val PLAYLIST_EXTENSIONS = setOf("m3u", "m3u8", "pls")
     }

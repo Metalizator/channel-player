@@ -345,6 +345,9 @@ interface SyncDao {
 
     @Query("SELECT * FROM sync_map")
     suspend fun all(): List<SyncEntity>
+
+    @Query("UPDATE sync_map SET messageId = :keep WHERE chatId = :chatId AND messageId = :old")
+    suspend fun repoint(chatId: Long, old: Long, keep: Long)
 }
 
 /** A playlist brought in from Poweramp or an M3U file. [keys] are the matched track keys, one per line, in order. */

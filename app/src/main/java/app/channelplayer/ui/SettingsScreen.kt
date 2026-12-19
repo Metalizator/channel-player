@@ -118,6 +118,10 @@ fun SettingsScreen(vm: MainViewModel) {
         UpdatesSection(vm)
 
         HorizontalDivider()
+        val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+        OutlinedButton(onClick = { activity?.let { vm.exitApp(it) } }) { Text("Exit app (stops playback)") }
+
+        HorizontalDivider()
         Text("Account", style = MaterialTheme.typography.titleMedium)
         OutlinedButton(onClick = { confirmLogout = true }) { Text("Sign out of Telegram") }
         ApiKeysSection(vm)
@@ -234,8 +238,45 @@ private fun FolderSyncSection(vm: MainViewModel) {
         Text("Sync automatically in the background (about every hour)")
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Button(onClick = { vm.syncNow() }, enabled = prefs.syncFolder != null && chosen != null && !status.running) { Text("Sync now") }
+        when {
+            status.running -> OutlinedButton(onClick = { vm.pauseSync() }, enabled = !status.stopping) {
+                Text(if (status.stopping) "Pausing…" else "Pause")
+            }
+            prefs.syncPaused -> Button(onClick = { vm.resumeSync() }, enabled = prefs.syncFolder != null && chosen != null) { Text("Resume") }
+            else -> Button(onClick = { vm.syncNow() }, enabled = prefs.syncFolder != null && chosen != null) { Text("Sync now") }
+        }
         if (status.running) androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp))
+        TextButton(onClick = { vm.findDuplicates() }, enabled = chosen != null) { Text("Find duplicates") }
+    }
+    Text(
+        "Pause lets the files being copied right now finish, then stops until you tap Resume. " +
+            "Progress is saved after every file, so nothing starts over.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    val dups by vm.duplicates.collectAsStateWithLifecycle()
+    dups?.let { list ->
+        val extra = list.sumOf { it.extra.size }
+        AlertDialog(
+            onDismissRequest = { vm.duplicates.value = null },
+            title = { Text(if (list.isEmpty()) "No duplicates" else "$extra duplicate posts") },
+            text = {
+                if (list.isEmpty()) Text("Every song in ${chosen?.title ?: "the channel"} is there only once.")
+                else Column(Modifier.height(360.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "Posts with the same file name and size. Deleting keeps the oldest post of each and removes the rest " +
+                            "from the channel for everyone. This can't be undone.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    list.forEach { Text("• ${it.name} ×${it.extra.size + 1}", style = MaterialTheme.typography.bodyMedium) }
+                }
+            },
+            confirmButton = {
+                if (list.isEmpty()) TextButton(onClick = { vm.duplicates.value = null }) { Text("Close") }
+                else TextButton(onClick = { vm.deleteDuplicates() }) { Text("Delete $extra copies") }
+            },
+            dismissButton = { if (list.isNotEmpty()) TextButton(onClick = { vm.duplicates.value = null }) { Text("Cancel") } },
+        )
     }
     if (status.message.isNotBlank()) {
         Text(status.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

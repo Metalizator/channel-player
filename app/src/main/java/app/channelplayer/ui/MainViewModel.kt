@@ -359,7 +359,40 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSyncDownloadMode(mode: Int) { prefs.syncDownloadMode = mode; syncSettingsChanged.value++ }
 
+    fun pauseSync() { c.sync.pause(); syncSettingsChanged.value++ }
+
+    fun resumeSync() {
+        c.sync.resume()
+        syncSettingsChanged.value++
+        syncNow()
+    }
+
+    val duplicates = MutableStateFlow<List<app.channelplayer.data.FolderSync.Duplicate>?>(null)
+
+    fun findDuplicates() = viewModelScope.launch {
+        val chat = prefs.syncChat
+        if (chat == 0L) { toast.value = "Choose the sync channel first"; return@launch }
+        duplicates.value = c.sync.findDuplicates(chat)
+    }
+
+    fun deleteDuplicates() = viewModelScope.launch {
+        val list = duplicates.value ?: return@launch
+        duplicates.value = null
+        val n = c.sync.deleteDuplicates(prefs.syncChat, list)
+        toast.value = "Deleted $n duplicate posts"
+    }
+
+    /** Stops playback and closes the app completely. (Folder sync has its own Pause.) */
+    fun exitApp(activity: android.app.Activity) {
+        try {
+            player.controller?.run { stop(); clearMediaItems() }
+        } catch (_: Exception) {}
+        activity.stopService(Intent(activity, app.channelplayer.playback.PlaybackService::class.java))
+        activity.finishAndRemoveTask()
+    }
+
     fun syncNow() {
+        if (prefs.syncPaused) { c.sync.resume(); syncSettingsChanged.value++ }
         if (prefs.syncSince == 0L) prefs.syncSince = System.currentTimeMillis() / 1000
         app.channelplayer.sync.SyncWorker.syncNow(getApplication(), prefs)
         toast.value = if (prefs.syncWifiOnly) "Sync will start when the phone is on Wi-Fi" else "Sync started"

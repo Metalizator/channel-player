@@ -30,6 +30,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result {
         val c = (applicationContext as android.app.Application).container
         if (!c.prefs.syncEnabled && !inputData.getBoolean(KEY_MANUAL, false)) return Result.success()
+        if (c.prefs.syncPaused) return Result.success()
         // Show a notification while syncing, so Android lets a long upload or download finish.
         try {
             setForeground(foregroundInfo("Starting…"))
@@ -61,6 +62,14 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             .setContentText(text)
             .setOngoing(true)
             .setSilent(true)
+            .addAction(
+                0, "Pause",
+                android.app.PendingIntent.getBroadcast(
+                    applicationContext, 1,
+                    android.content.Intent(applicationContext, SyncPauseReceiver::class.java),
+                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
             .build()
         return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         else ForegroundInfo(NOTIFICATION_ID, n)
@@ -99,5 +108,12 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(NOW, ExistingWorkPolicy.KEEP, request)
         }
+    }
+}
+
+/** The Pause button in the sync notification. Files being copied right now finish first. */
+class SyncPauseReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: android.content.Intent) {
+        (context.applicationContext as android.app.Application).container.sync.pause()
     }
 }

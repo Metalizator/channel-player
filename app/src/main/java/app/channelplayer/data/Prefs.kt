@@ -106,6 +106,11 @@ class Prefs(context: Context) {
         get() = sp.getLong("sync_since", 0)
         set(value) = sp.edit().putLong("sync_since", value).apply()
 
+    /** Paused by you: no background runs until you tap Resume. */
+    var syncPaused: Boolean
+        get() = sp.getBoolean("sync_paused", false)
+        set(value) = sp.edit().putBoolean("sync_paused", value).apply()
+
     var syncLastResult: String
         get() = sp.getString("sync_last_result", "") ?: ""
         set(value) = sp.edit().putString("sync_last_result", value).apply()
