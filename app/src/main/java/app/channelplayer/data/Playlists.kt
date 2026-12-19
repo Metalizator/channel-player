@@ -205,34 +205,56 @@ class Playlists(
     private class Index(tracks: List<TrackName>, synced: List<SyncEntity>) {
         private val byFile = HashMap<String, String>()
         private val byTags = HashMap<String, String>()
-        private val byBase = HashMap<String, String>()
+        private val byName = HashMap<String, String>()
 
         init {
             for (t in tracks) {
                 if (t.fileName.isNotBlank()) {
                     byFile.putIfAbsent(t.fileName.lowercase(), t.key)
-                    byBase.putIfAbsent(norm(t.fileName.substringBeforeLast('.')), t.key)
+                    byName.putIfAbsent(clean(t.fileName.substringBeforeLast('.')), t.key)
                 }
                 if (t.title.isNotBlank()) {
                     byTags.putIfAbsent(norm(t.artist) + "|" + norm(t.title), t.key)
-                    byBase.putIfAbsent(norm(listOf(t.artist, t.title).filter { it.isNotBlank() }.joinToString(" - ")), t.key)
+                    byName.putIfAbsent(clean(listOf(t.artist, t.title).filter { it.isNotBlank() }.joinToString(" - ")), t.key)
+                    byName.putIfAbsent(clean(t.title), t.key)
                 }
             }
             // Files that sync paired with a post (even under another name in the channel).
             for (s in synced) byFile[s.path.substringAfterLast('/').lowercase()] = "${s.chatId}:${s.messageId}"
         }
 
-        fun find(e: Entry): String? =
-            byFile[e.fileName.lowercase()]
-                ?: (if (e.title.isNotBlank()) byTags[norm(e.artist) + "|" + norm(e.title)] else null)
-                ?: byBase[norm(e.fileName.substringBeforeLast('.'))]
+        fun find(e: Entry): String? {
+            byFile[e.fileName.lowercase()]?.let { return it }
+            if (e.title.isNotBlank()) {
+                byTags[norm(e.artist) + "|" + norm(e.title)]?.let { return it }
+                byName[clean(listOf(e.artist, e.title).filter { it.isNotBlank() }.joinToString(" - "))]?.let { return it }
+                byName[clean(e.title)]?.let { return it }
+            }
+            val base = e.fileName.substringBeforeLast('.')
+            byName[clean(base)]?.let { return it }
+            // "Artist - Title.mp3" whose channel copy has only the title.
+            if (base.contains(" - ")) byName[clean(base.substringAfter(" - "))]?.let { return it }
+            return null
+        }
 
         fun toPlaylist(name: String, source: String, entries: List<Entry>): PlaylistEntity {
-            val keys = entries.mapNotNull { find(it) }
-            return PlaylistEntity(name, source, keys.joinToString("\n"), entries.size, keys.size, System.currentTimeMillis())
+            val keys = ArrayList<String>()
+            val missing = ArrayList<String>()
+            for (e in entries) {
+                val k = find(e)
+                if (k != null) keys += k
+                else missing += e.fileName.ifBlank { listOf(e.artist, e.title).filter { it.isNotBlank() }.joinToString(" - ") }
+            }
+            return PlaylistEntity(name, source, keys.joinToString("\n"), entries.size, keys.size, System.currentTimeMillis(), missing.joinToString("\n"))
         }
 
         private fun norm(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+
+        /** Like [norm], and also drops a leading track number ("01 ", "1. ", "03 - ") and "(official video)"-style extras. */
+        private fun clean(s: String) = norm(
+            s.replace(Regex("^\\s*\\d{1,3}\\s*[-._)]?\\s+"), "")
+                .replace(Regex("[(\\[][^)\\]]*[)\\]]"), " "),
+        )
     }
 
     companion object {

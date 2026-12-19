@@ -247,19 +247,47 @@ private fun PlaylistsSection(vm: MainViewModel) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val message by vm.playlistMessage.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
+    var showMissing by remember { mutableStateOf<app.channelplayer.data.PlaylistEntity?>(null) }
     Text("Playlists", style = MaterialTheme.typography.titleMedium)
     Text(
-        "Your Poweramp playlists can show up in Music, matched to the songs in your channels. Tap Connect Poweramp " +
-            "and allow access in Poweramp once; after that they're read straight from Poweramp and stay up to date. " +
-            "M3U playlist files in the synced folder are read too.",
+        "Your Poweramp playlists can show up in Music, matched to the songs in your channels. Two ways:\n" +
+            "• Connect Poweramp: Poweramp asks once whether to allow access, then they're read straight from Poweramp.\n" +
+            "• Or export them in Poweramp (Library → Playlists → ⋮ → Export) into the synced folder. " +
+            "M3U files there are read every time the app opens.",
         style = MaterialTheme.typography.bodyMedium,
     )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { vm.connectPoweramp(context) }) { Text("Connect Poweramp") }
         Button(onClick = { vm.refreshPlaylists() }) { Text("Refresh playlists") }
     }
-    val text = message.ifBlank { if (playlists.isEmpty()) "" else "${playlists.size} playlists." }
-    if (text.isNotBlank()) Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    playlists.forEach { p ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "${p.name}: ${p.matched} of ${p.total} found" + if (p.source == "m3u") " (file)" else " (Poweramp)",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            if (p.matched < p.total) TextButton(onClick = { showMissing = p }) { Text("Missing") }
+        }
+    }
+    showMissing?.let { p ->
+        AlertDialog(
+            onDismissRequest = { showMissing = null },
+            title = { Text("Not found in your channels") },
+            text = {
+                Column(Modifier.height(360.dp).verticalScroll(rememberScrollState())) {
+                    Text(
+                        "These songs from \"${p.name}\" aren't in any of your channels yet. Songs are matched by file name, " +
+                            "or by artist and title. Folder sync can upload them.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    p.missing.split('\n').filter { it.isNotBlank() }.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showMissing = null }) { Text("Close") } },
+        )
+    }
 }
 
 @Composable
