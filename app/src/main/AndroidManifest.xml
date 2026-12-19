@@ -50,6 +50,13 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode"
             android:theme="@style/Theme.ChannelPlayer.Video" />
 
+        <activity
+            android:name=".ui.LockActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.ChannelPlayer" />
+
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"

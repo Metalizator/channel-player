@@ -110,5 +110,15 @@ class Prefs(context: Context) {
         get() = sp.getString("sync_last_result", "") ?: ""
         set(value) = sp.edit().putString("sync_last_result", value).apply()
 
+    /** Ask for fingerprint, face or the phone's PIN when the app opens. */
+    var appLock: Boolean
+        get() = sp.getBoolean("app_lock", false)
+        set(value) = sp.edit().putBoolean("app_lock", value).apply()
+
+    /** Lock again after being away this many seconds (0 = right away). */
+    var appLockAfterSec: Int
+        get() = sp.getInt("app_lock_after", 0)
+        set(value) = sp.edit().putInt("app_lock_after", value).apply()
+
     fun clear() = sp.edit().clear().commit()
 }

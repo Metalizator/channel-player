@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -102,6 +103,9 @@ fun SettingsScreen(vm: MainViewModel) {
         )
 
         HorizontalDivider()
+        AppLockSection(vm)
+
+        HorizontalDivider()
         FolderSyncSection(vm)
 
         HorizontalDivider()
@@ -137,6 +141,39 @@ private fun formatBytes(b: Long): String = when {
     b >= 1L shl 30 -> "%.1f GB".format(b / (1L shl 30).toDouble())
     b >= 1L shl 20 -> "%.0f MB".format(b / (1L shl 20).toDouble())
     else -> "${b / 1024} KB"
+}
+
+@Composable
+private fun AppLockSection(vm: MainViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var on by remember { mutableStateOf(vm.prefs.appLock) }
+    var after by remember { mutableStateOf(vm.prefs.appLockAfterSec) }
+    Text("App lock", style = MaterialTheme.typography.titleMedium)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(on, { want ->
+            if (want && !AppLock.available(context)) {
+                vm.toast.value = "Set up a fingerprint, face or screen lock in Android settings first"
+            } else {
+                vm.prefs.appLock = want
+                AppLock.unlocked = true
+                on = want
+            }
+        })
+        Text("Ask for fingerprint, face or the phone's PIN to open the app")
+    }
+    if (on) {
+        Text("Lock again after leaving the app:", style = MaterialTheme.typography.bodyMedium)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Right away" to 0, "1 minute" to 60, "5 minutes" to 300, "30 minutes" to 1800).forEach { (label, sec) ->
+                FilterChip(after == sec, { vm.prefs.appLockAfterSec = sec; after = sec }, { Text(label) })
+            }
+        }
+        Text(
+            "Music keeps playing while the app is locked, and the player controls in notifications still work.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable
