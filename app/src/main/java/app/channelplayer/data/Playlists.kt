@@ -1,0 +1,225 @@
+package app.channelplayer.data
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
+
+/**
+ * Brings in playlists, matched to tracks in your channels by file name (or artist and title):
+ * - straight from Poweramp, which lets other apps read its playlists once you allow it there, and
+ * - from M3U / M3U8 files in the synced folder.
+ */
+class Playlists(
+    private val context: Context,
+    private val prefs: Prefs,
+    private val db: AppDatabase,
+) {
+    private val _message = MutableStateFlow("")
+    val message: StateFlow<String> = _message
+
+    /** Asks Poweramp to let this app read its playlists. Poweramp shows the question; it must be installed. */
+    fun askPowerampPermission(): Boolean {
+        val intent = Intent(ACTION_ASK_FOR_DATA_PERMISSION)
+            .setComponent(ComponentName(POWERAMP, POWERAMP_API_ACTIVITY))
+            .putExtra("pak", context.packageName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            try {
+                context.sendBroadcast(Intent(ACTION_ASK_FOR_DATA_PERMISSION).setPackage(POWERAMP).putExtra("pak", context.packageName))
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+    }
+
+    fun powerampInstalled(): Boolean = try {
+        context.packageManager.getPackageInfo(POWERAMP, 0); true
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Re-reads all playlists and stores the result. Returns a short summary for the screen. */
+    suspend fun refresh(): String = withContext(Dispatchers.IO) {
+        val index = Index(db.tracks().names(), db.sync().all())
+        val found = ArrayList<PlaylistEntity>()
+        val notes = ArrayList<String>()
+
+        val fromPoweramp = readPoweramp()
+        when {
+            fromPoweramp == null && powerampInstalled() -> notes += "Poweramp hasn't allowed access yet"
+            fromPoweramp != null -> found += fromPoweramp.map { (name, entries) -> index.toPlaylist(name, "poweramp", entries) }
+        }
+        val fromFiles = readM3uFiles()
+        // A Poweramp playlist wins over an exported file with the same name.
+        found += fromFiles.filter { (name, _) -> found.none { it.name == name } }.map { (name, entries) -> index.toPlaylist(name, "m3u", entries) }
+
+        db.playlists().upsertAll(found)
+        if (fromPoweramp != null) db.playlists().deleteMissing("poweramp", found.filter { it.source == "poweramp" }.map { it.name } + "\u0000")
+        db.playlists().deleteMissing("m3u", found.filter { it.source == "m3u" }.map { it.name } + "\u0000")
+
+        val text = if (found.isEmpty()) "No playlists found" + (if (notes.isEmpty()) "." else " (${notes.joinToString()}).")
+        else "${found.size} playlists, ${found.sumOf { it.matched }} of ${found.sumOf { it.total }} songs found in your channels." +
+            (if (notes.isEmpty()) "" else " ${notes.joinToString()}.")
+        _message.value = text
+        text
+    }
+
+    suspend fun refreshQuietly() {
+        try { refresh() } catch (e: Exception) { Log.w(TAG, "playlist refresh failed", e) }
+    }
+
+    // ---------- Poweramp ----------
+
+    /** Playlist name → entries, or null if Poweramp isn't there or hasn't allowed access. */
+    private fun readPoweramp(): List<Pair<String, List<Entry>>>? {
+        val root = Uri.parse("content://$POWERAMP_AUTHORITY/playlists")
+        return try {
+            val lists = ArrayList<Pair<Long, String>>()
+            context.contentResolver.query(root, null, null, null, null)?.use { c ->
+                val id = c.getColumnIndex("_id")
+                val name = c.getColumnIndex("playlist")
+                if (id < 0 || name < 0) return null
+                while (c.moveToNext()) lists += c.getLong(id) to (c.getString(name) ?: continue)
+            } ?: return null
+            lists.map { (id, name) ->
+                val entries = ArrayList<Entry>()
+                context.contentResolver.query(root.buildUpon().appendEncodedPath("$id/files").build(), null, null, null, null)?.use { c ->
+                    val fileName = firstColumn(c, "file_name", "name")
+                    val title = firstColumn(c, "title_tag", "title")
+                    val artist = firstColumn(c, "artist", "artist_tag")
+                    while (c.moveToNext()) {
+                        val file = if (fileName >= 0) c.getString(fileName).orEmpty() else ""
+                        entries += Entry(
+                            file.substringAfterLast('/'),
+                            if (title >= 0) c.getString(title).orEmpty() else "",
+                            if (artist >= 0) c.getString(artist).orEmpty() else "",
+                        )
+                    }
+                }
+                name to entries
+            }
+        } catch (e: SecurityException) {
+            null
+        } catch (e: Exception) {
+            Log.w(TAG, "reading Poweramp failed", e)
+            null
+        }
+    }
+
+    private fun firstColumn(c: android.database.Cursor, vararg names: String): Int {
+        for (n in names) { val i = c.getColumnIndex(n); if (i >= 0) return i }
+        return -1
+    }
+
+    // ---------- M3U files ----------
+
+    private fun readM3uFiles(): List<Pair<String, List<Entry>>> {
+        val tree = prefs.syncFolder?.let(Uri::parse) ?: return emptyList()
+        val out = ArrayList<Pair<String, List<Entry>>>()
+        try {
+            fun walk(docId: String, depth: Int) {
+                if (depth > 6) return
+                val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+                val cols = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                )
+                context.contentResolver.query(children, cols, null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0) ?: continue
+                        val name = c.getString(1) ?: continue
+                        if (c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) walk(id, depth + 1)
+                        else if (name.substringAfterLast('.').lowercase() in setOf("m3u", "m3u8")) {
+                            val text = context.contentResolver.openInputStream(DocumentsContract.buildDocumentUriUsingTree(tree, id))
+                                ?.use { it.readBytes().toString(Charsets.UTF_8) } ?: continue
+                            out += name.substringBeforeLast('.') to parseM3u(text)
+                        }
+                    }
+                }
+            }
+            walk(DocumentsContract.getTreeDocumentId(tree), 0)
+        } catch (e: Exception) {
+            Log.w(TAG, "reading M3U files failed", e)
+        }
+        return out
+    }
+
+    private fun parseM3u(text: String): List<Entry> {
+        val out = ArrayList<Entry>()
+        var title = ""
+        var artist = ""
+        for (raw in text.removePrefix("\uFEFF").lineSequence()) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXTINF", ignoreCase = true)) {
+                // #EXTINF:215,Artist - Title
+                val info = line.substringAfter(',', "")
+                artist = info.substringBefore(" - ", "").trim()
+                title = info.substringAfter(" - ", info).trim()
+                continue
+            }
+            if (line.startsWith("#")) continue
+            val file = Uri.decode(line).replace('\\', '/').substringAfterLast('/')
+            out += Entry(file, title, artist)
+            title = ""; artist = ""
+        }
+        return out
+    }
+
+    // ---------- Matching ----------
+
+    data class Entry(val fileName: String, val title: String, val artist: String)
+
+    private class Index(tracks: List<TrackName>, synced: List<SyncEntity>) {
+        private val byFile = HashMap<String, String>()
+        private val byTags = HashMap<String, String>()
+        private val byBase = HashMap<String, String>()
+
+        init {
+            for (t in tracks) {
+                if (t.fileName.isNotBlank()) {
+                    byFile.putIfAbsent(t.fileName.lowercase(), t.key)
+                    byBase.putIfAbsent(norm(t.fileName.substringBeforeLast('.')), t.key)
+                }
+                if (t.title.isNotBlank()) {
+                    byTags.putIfAbsent(norm(t.artist) + "|" + norm(t.title), t.key)
+                    byBase.putIfAbsent(norm(listOf(t.artist, t.title).filter { it.isNotBlank() }.joinToString(" - ")), t.key)
+                }
+            }
+            // Files that sync paired with a post (even under another name in the channel).
+            for (s in synced) byFile[s.path.substringAfterLast('/').lowercase()] = "${s.chatId}:${s.messageId}"
+        }
+
+        fun find(e: Entry): String? =
+            byFile[e.fileName.lowercase()]
+                ?: (if (e.title.isNotBlank()) byTags[norm(e.artist) + "|" + norm(e.title)] else null)
+                ?: byBase[norm(e.fileName.substringBeforeLast('.'))]
+
+        fun toPlaylist(name: String, source: String, entries: List<Entry>): PlaylistEntity {
+            val keys = entries.mapNotNull { find(it) }
+            return PlaylistEntity(name, source, keys.joinToString("\n"), entries.size, keys.size, System.currentTimeMillis())
+        }
+
+        private fun norm(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim()
+    }
+
+    companion object {
+        private const val TAG = "Playlists"
+        const val POWERAMP = "com.maxmpz.audioplayer"
+        private const val POWERAMP_AUTHORITY = "com.maxmpz.audioplayer.data"
+        private const val POWERAMP_API_ACTIVITY = "com.maxmpz.audioplayer.PowerampAPIActivity"
+        private const val ACTION_ASK_FOR_DATA_PERMISSION = "com.maxmpz.audioplayer.ACTION_ASK_FOR_DATA_PERMISSION"
+    }
+}

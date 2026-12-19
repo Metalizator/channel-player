@@ -36,9 +36,12 @@ class AppContainer(app: Application) {
     val backup = BackupManager(app, prefs, db, telegram)
     val updates = UpdateManager(app, telegram)
     val saver = MediaSaver(app, telegram)
+    val sync = app.channelplayer.data.FolderSync(app, prefs, db, telegram, library)
+    val playlists = app.channelplayer.data.Playlists(app, prefs, db)
 
     init {
         library.onScanFinished = { backup.autoBackupIfDue() }
+        app.channelplayer.sync.SyncWorker.schedule(app, prefs)
     }
 
     /** Created on first use from the main thread. */

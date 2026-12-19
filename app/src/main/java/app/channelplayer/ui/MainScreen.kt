@@ -45,6 +45,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
@@ -125,9 +126,9 @@ fun MainScreen(vm: MainViewModel) {
         if (!revealTrack) return@LaunchedEffect
         var list = tracks
         var i = list.indexOfFirst { it.key == now.mediaId }
-        if (i < 0 && now.mediaId != null && !now.isVideo && (vm.query.value.isNotBlank() || vm.channelFilter.value != 0L)) {
-            // The track is hidden by the search or channel filter: clear them so it can be shown.
-            vm.query.value = ""; vm.channelFilter.value = 0L
+        if (i < 0 && now.mediaId != null && !now.isVideo && (vm.query.value.isNotBlank() || vm.channelFilter.value != 0L || vm.playlist.value != null)) {
+            // The track is hidden by the search, channel filter or playlist: clear them so it can be shown.
+            vm.query.value = ""; vm.channelFilter.value = 0L; vm.playlist.value = null
             list = kotlinx.coroutines.withTimeoutOrNull(3_000) { vm.tracks.first { l -> l.any { it.key == now.mediaId } } } ?: list
             i = list.indexOfFirst { it.key == now.mediaId }
         }
@@ -203,7 +204,11 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
 
     val fmt = NumberFormat.getInstance()
     val selected = channels.firstOrNull { it.chatId == filter }
+    val playlist by vm.playlist.collectAsStateWithLifecycle()
+    val playlists by vm.playlists.collectAsStateWithLifecycle()
+    var playlistMenu by remember { mutableStateOf(false) }
     val countText = when {
+        playlist != null -> "${fmt.format(tracks.size)} songs"
         query.isNotBlank() -> "${fmt.format(tracks.size)} results" + (selected?.let { " in ${it.title}" } ?: "")
         selected != null -> "${fmt.format(tracks.size)} tracks in ${selected.title}"
         else -> "${fmt.format(total)} tracks in ${channels.size} channels"
@@ -216,6 +221,26 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text("Music", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
                     Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (playlists.isNotEmpty()) Box {
+                        IconButton(onClick = { playlistMenu = true }) { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, "Playlists") }
+                        DropdownMenu(playlistMenu, { playlistMenu = false }) {
+                            DropdownMenuItem(text = { Text("All songs") }, onClick = { playlistMenu = false; vm.playlist.value = null })
+                            playlists.forEach { p ->
+                                DropdownMenuItem(
+                                    text = { Text("${p.name} · ${p.matched}" + if (p.matched < p.total) " of ${p.total}" else "") },
+                                    onClick = { playlistMenu = false; vm.playlist.value = p.name },
+                                )
+                            }
+                        }
+                    }
+                }
+                playlist?.let { name ->
+                    FilterChip(
+                        true,
+                        { vm.playlist.value = null },
+                        { Text("Playlist: $name", maxLines = 1) },
+                        trailingIcon = { Icon(Icons.Default.Close, "Show all songs") },
+                    )
                 }
                 OutlinedTextField(
                     value = query,
@@ -228,7 +253,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (channels.size > 1) {
+                if (channels.size > 1 && playlist == null) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item { FilterChip(filter == 0L, { vm.channelFilter.value = 0 }, { Text("All · ${fmt.format(total)}") }) }
                         items(channels, key = { it.chatId }) { ch ->
@@ -265,7 +290,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
             ExtendedFloatingActionButton(
                 onClick = { vm.shuffleVisible() },
                 icon = { Icon(Icons.Default.Shuffle, null) },
-                text = { Text(if (query.isBlank() && filter == 0L) "Shuffle all" else "Shuffle these") },
+                text = { Text(if (query.isBlank() && filter == 0L && playlist == null) "Shuffle all" else "Shuffle these") },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
             )
         }

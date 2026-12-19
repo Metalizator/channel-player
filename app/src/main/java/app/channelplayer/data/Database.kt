@@ -107,6 +107,15 @@ interface TrackDao {
     )
     suspend fun searchOnce(query: String, chatId: Long = 0): List<TrackRow>
 
+    @Query("SELECT * FROM tracks WHERE chatId = :chatId")
+    suspend fun allFor(chatId: Long): List<TrackEntity>
+
+    @Query("SELECT chatId, messageId, fileName, title, artist FROM tracks")
+    suspend fun names(): List<TrackName>
+
+    @Query("SELECT chatId, messageId, title, artist, fileName, durationSec, date FROM tracks WHERE (chatId || ':' || messageId) IN (:keys)")
+    suspend fun byKeys(keys: List<String>): List<TrackRow>
+
     @Query("SELECT miniThumb FROM tracks WHERE chatId = :chatId AND messageId = :messageId")
     suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray?
 
@@ -307,9 +316,69 @@ interface ChannelDao {
     suspend fun delete(chatId: Long)
 }
 
+/**
+ * One file that folder sync has paired with a channel post, so it is never uploaded or downloaded twice.
+ * [path] is the file's path inside the synced folder. [direction]: 0 uploaded, 1 downloaded, 2 already on both sides.
+ */
+@Entity(tableName = "sync_map", primaryKeys = ["path"], indices = [Index(value = ["chatId", "messageId"])])
+data class SyncEntity(
+    val path: String,
+    val chatId: Long,
+    val messageId: Long,
+    val sizeBytes: Long,
+    val direction: Int,
+    val time: Long,
+)
+
+/** Just enough of a track to match playlist entries and synced files by name. */
+data class TrackName(val chatId: Long, val messageId: Long, val fileName: String, val title: String, val artist: String) {
+    val key: String get() = "$chatId:$messageId"
+}
+
+@Dao
+interface SyncDao {
+    @Upsert
+    suspend fun upsert(entry: SyncEntity)
+
+    @Query("SELECT * FROM sync_map WHERE chatId = :chatId")
+    suspend fun forChat(chatId: Long): List<SyncEntity>
+
+    @Query("SELECT * FROM sync_map")
+    suspend fun all(): List<SyncEntity>
+}
+
+/** A playlist brought in from Poweramp or an M3U file. [keys] are the matched track keys, one per line, in order. */
+@Entity(tableName = "playlists", primaryKeys = ["name"])
+data class PlaylistEntity(
+    val name: String,
+    val source: String,
+    val keys: String,
+    val total: Int,
+    val matched: Int,
+    val updated: Long,
+)
+
+@Dao
+interface PlaylistDao {
+    @Query("SELECT * FROM playlists ORDER BY name COLLATE NOCASE")
+    fun all(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists WHERE name = :name")
+    suspend fun get(name: String): PlaylistEntity?
+
+    @Upsert
+    suspend fun upsertAll(list: List<PlaylistEntity>)
+
+    @Query("DELETE FROM playlists WHERE source = :source AND name NOT IN (:keep)")
+    suspend fun deleteMissing(source: String, keep: List<String>)
+}
+
 @Database(
-    entities = [TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class, PhotoEntity::class],
-    version = 4,
+    entities = [
+        TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class, PhotoEntity::class,
+        SyncEntity::class, PlaylistEntity::class,
+    ],
+    version = 5,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -318,6 +387,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun videos(): VideoDao
     abstract fun positions(): PositionDao
     abstract fun photos(): PhotoDao
+    abstract fun sync(): SyncDao
+    abstract fun playlists(): PlaylistDao
 
     companion object {
         /** Adds the videos table. Channels that finished scanning continue with the new video phase. */
@@ -359,9 +430,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds folder sync pairing and imported playlists. */
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sync_map` (`path` TEXT NOT NULL, `chatId` INTEGER NOT NULL, " +
+                        "`messageId` INTEGER NOT NULL, `sizeBytes` INTEGER NOT NULL, `direction` INTEGER NOT NULL, " +
+                        "`time` INTEGER NOT NULL, PRIMARY KEY(`path`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_sync_map_chatId_messageId` ON `sync_map` (`chatId`, `messageId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `playlists` (`name` TEXT NOT NULL, `source` TEXT NOT NULL, " +
+                        "`keys` TEXT NOT NULL, `total` INTEGER NOT NULL, `matched` INTEGER NOT NULL, " +
+                        "`updated` INTEGER NOT NULL, PRIMARY KEY(`name`))"
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

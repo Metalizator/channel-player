@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -101,6 +102,12 @@ fun SettingsScreen(vm: MainViewModel) {
         )
 
         HorizontalDivider()
+        FolderSyncSection(vm)
+
+        HorizontalDivider()
+        PlaylistsSection(vm)
+
+        HorizontalDivider()
         BackupSection(vm)
 
         HorizontalDivider()
@@ -130,6 +137,91 @@ private fun formatBytes(b: Long): String = when {
     b >= 1L shl 30 -> "%.1f GB".format(b / (1L shl 30).toDouble())
     b >= 1L shl 20 -> "%.0f MB".format(b / (1L shl 20).toDouble())
     else -> "${b / 1024} KB"
+}
+
+@Composable
+private fun FolderSyncSection(vm: MainViewModel) {
+    // Read so the section redraws when a sync setting changes.
+    vm.syncSettingsChanged.collectAsStateWithLifecycle().value
+    val status by vm.syncStatus.collectAsStateWithLifecycle()
+    val channels by vm.channels.collectAsStateWithLifecycle()
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) vm.setSyncFolder(uri)
+    }
+    var channelMenu by remember { mutableStateOf(false) }
+    val prefs = vm.prefs
+    val chosen = channels.firstOrNull { it.chatId == prefs.syncChat }
+
+    Text("Folder sync", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Keeps a music folder on this phone and one channel in step. New songs in the folder are posted to the channel, " +
+            "and new songs in the channel are downloaded into the folder. Nothing is ever deleted on either side. " +
+            "If a file with the same name is on both sides, the phone's file is kept.",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Folder: " + (vm.syncFolderName() ?: "not chosen"), modifier = Modifier.weight(1f))
+        OutlinedButton(onClick = { pickFolder.launch(null) }) { Text("Choose…") }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Channel: " + (chosen?.title ?: "not chosen"), modifier = Modifier.weight(1f))
+        androidx.compose.foundation.layout.Box {
+            OutlinedButton(onClick = { channelMenu = true }, enabled = channels.isNotEmpty()) { Text("Choose…") }
+            androidx.compose.material3.DropdownMenu(channelMenu, { channelMenu = false }) {
+                channels.forEach { ch ->
+                    androidx.compose.material3.DropdownMenuItem(
+                        text = { Text(ch.title) },
+                        onClick = { channelMenu = false; vm.setSyncChat(ch.chatId) },
+                    )
+                }
+            }
+        }
+    }
+    Text("Copy from the channel to the phone:", style = MaterialTheme.typography.bodyMedium)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(prefs.syncDownloadMode == 1, { vm.setSyncDownloadMode(1) }, { Text("New posts") })
+        FilterChip(prefs.syncDownloadMode == 2, { vm.setSyncDownloadMode(2) }, { Text("Everything") })
+        FilterChip(prefs.syncDownloadMode == 0, { vm.setSyncDownloadMode(0) }, { Text("Nothing") })
+    }
+    Text(
+        "\"New posts\" means songs posted after you turned sync on. \"Everything\" downloads the whole channel, which can be many gigabytes.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(prefs.syncWifiOnly, { vm.setSyncWifiOnly(it) })
+        Text("Only on Wi-Fi")
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(prefs.syncEnabled, { vm.setSyncEnabled(it) }, enabled = prefs.syncFolder != null && chosen != null)
+        Text("Sync automatically in the background (about every hour)")
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button(onClick = { vm.syncNow() }, enabled = prefs.syncFolder != null && chosen != null && !status.running) { Text("Sync now") }
+        if (status.running) androidx.compose.material3.CircularProgressIndicator(Modifier.size(24.dp))
+    }
+    if (status.message.isNotBlank()) {
+        Text(status.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun PlaylistsSection(vm: MainViewModel) {
+    val message by vm.playlistMessage.collectAsStateWithLifecycle()
+    val playlists by vm.playlists.collectAsStateWithLifecycle()
+    Text("Playlists", style = MaterialTheme.typography.titleMedium)
+    Text(
+        "Your Poweramp playlists can show up in Music, matched to the songs in your channels. Tap Connect Poweramp " +
+            "and allow access in Poweramp once; after that they're read straight from Poweramp and stay up to date. " +
+            "M3U playlist files in the synced folder are read too.",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { vm.connectPoweramp() }) { Text("Connect Poweramp") }
+        Button(onClick = { vm.refreshPlaylists() }) { Text("Refresh playlists") }
+    }
+    val text = message.ifBlank { if (playlists.isEmpty()) "" else "${playlists.size} playlists." }
+    if (text.isNotBlank()) Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable

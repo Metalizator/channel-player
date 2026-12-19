@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -68,9 +69,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 0 = all channels, otherwise only this chat. */
     val channelFilter = MutableStateFlow(0L)
 
-    val tracks: StateFlow<List<TrackRow>> = combine(query.debounce(150), channelFilter) { q, ch -> q to ch }
-        .flatMapLatest { (q, ch) -> linkKey(q)?.let { (chat, msg) -> c.db.tracks().byKey(chat, msg) } ?: c.db.tracks().search(q.trim().lowercase(), ch) }
+    /** The playlist shown in Music instead of the whole library, or null. */
+    val playlist = MutableStateFlow<String?>(null)
+    val playlists: StateFlow<List<app.channelplayer.data.PlaylistEntity>> = c.db.playlists().all()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val tracks: StateFlow<List<TrackRow>> = combine(query.debounce(150), channelFilter, playlist) { q, ch, pl -> Triple(q, ch, pl) }
+        .flatMapLatest { (q, ch, pl) ->
+            val link = linkKey(q)
+            when {
+                link != null -> c.db.tracks().byKey(link.first, link.second)
+                pl != null -> c.db.playlists().all()
+                    .map { all -> all.firstOrNull { it.name == pl } }
+                    .distinctUntilChanged()
+                    .map { p -> playlistTracks(p, q.trim().lowercase()) }
+                else -> c.db.tracks().search(q.trim().lowercase(), ch)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** The playlist's tracks in playlist order, optionally narrowed by the search text. */
+    private suspend fun playlistTracks(p: app.channelplayer.data.PlaylistEntity?, q: String): List<TrackRow> {
+        if (p == null || p.keys.isBlank()) return emptyList()
+        val keys = p.keys.split('\n')
+        val rows = keys.distinct().chunked(500).flatMap { c.db.tracks().byKeys(it) }.associateBy { it.key }
+        return keys.mapNotNull { rows[it] }.distinctBy { it.key }.filter {
+            q.isBlank() || "${it.title} ${it.artist} ${it.fileName}".lowercase().contains(q)
+        }
+    }
 
     val videoQuery = MutableStateFlow("")
     val videos: StateFlow<List<VideoRow>> = combine(videoQuery.debounce(150), channelFilter) { q, ch -> q to ch }
@@ -298,8 +324,74 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Shuffles what's currently listed (respects search and channel filter). */
+    // ---------- Folder sync ----------
+
+    val syncStatus = c.sync.status
+    val playlistMessage = c.playlists.message
+
+    fun setSyncFolder(uri: Uri) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        try {
+            getApplication<Application>().contentResolver.takePersistableUriPermission(uri, flags)
+        } catch (e: Exception) {
+            toast.value = "Couldn't keep access to that folder: ${e.message}"
+            return
+        }
+        prefs.syncFolder = uri.toString()
+        syncSettingsChanged.value++
+    }
+
+    fun setSyncChat(chatId: Long) { prefs.syncChat = chatId; syncSettingsChanged.value++ }
+
+    fun setSyncEnabled(on: Boolean) {
+        if (on && prefs.syncSince == 0L) prefs.syncSince = System.currentTimeMillis() / 1000
+        prefs.syncEnabled = on
+        app.channelplayer.sync.SyncWorker.schedule(getApplication(), prefs)
+        if (on) app.channelplayer.sync.SyncWorker.syncNow(getApplication(), prefs)
+        syncSettingsChanged.value++
+    }
+
+    fun setSyncWifiOnly(on: Boolean) {
+        prefs.syncWifiOnly = on
+        app.channelplayer.sync.SyncWorker.schedule(getApplication(), prefs)
+        syncSettingsChanged.value++
+    }
+
+    fun setSyncDownloadMode(mode: Int) { prefs.syncDownloadMode = mode; syncSettingsChanged.value++ }
+
+    fun syncNow() {
+        if (prefs.syncSince == 0L) prefs.syncSince = System.currentTimeMillis() / 1000
+        app.channelplayer.sync.SyncWorker.syncNow(getApplication(), prefs)
+        toast.value = if (prefs.syncWifiOnly) "Sync will start when the phone is on Wi-Fi" else "Sync started"
+    }
+
+    /** Bumped when a sync setting changes, so the settings screen redraws. */
+    val syncSettingsChanged = MutableStateFlow(0)
+
+    fun syncFolderName(): String? = prefs.syncFolder?.let { Uri.parse(it) }?.let { uri ->
+        Uri.decode(uri.lastPathSegment ?: return@let null).substringAfter(':').ifBlank { "Internal storage" }
+    }
+
+    // ---------- Playlists ----------
+
+    fun connectPoweramp() {
+        if (!c.playlists.powerampInstalled()) { toast.value = "Poweramp isn't installed on this phone"; return }
+        if (!c.playlists.askPowerampPermission()) toast.value = "Couldn't reach Poweramp. Open it once and try again."
+        else toast.value = "Allow access in Poweramp, then tap Refresh playlists"
+    }
+
+    fun refreshPlaylists() = viewModelScope.launch { toast.value = c.playlists.refresh() }
+
+    init {
+        // Poweramp playlists change outside the app; read them again each time the app opens.
+        viewModelScope.launch { c.playlists.refreshQuietly() }
+    }
+
     fun shuffleVisible() = viewModelScope.launch {
-        player.shuffleAll(c.db.tracks().searchOnce(query.value.trim().lowercase(), channelFilter.value))
+        player.shuffleAll(
+            if (playlist.value != null) tracks.value
+            else c.db.tracks().searchOnce(query.value.trim().lowercase(), channelFilter.value)
+        )
     }
 
     fun playFrom(list: List<TrackRow>, index: Int) = player.play(list, index)

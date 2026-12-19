@@ -125,6 +125,13 @@ class LibraryRepository(
     }
 
     /** Saves the audio and video posts among [messages]. */
+    /** Adds one finished post (for example one that folder sync just uploaded) to the library. */
+    suspend fun addMessage(m: dev.g000sha256.tdl.dto.Message) {
+        val ch = channels.get(m.chatId) ?: return
+        store(listOf(m))
+        channels.upsert(ch.copy(newestSeenId = maxOf(ch.newestSeenId, m.id), trackCount = tracks.countFor(m.chatId)))
+    }
+
     private suspend fun store(messages: List<dev.g000sha256.tdl.dto.Message>) {
         val t = messages.mapNotNull { Telegram.toTrack(it) }
         if (t.isNotEmpty()) tracks.upsertAll(t)
@@ -203,11 +210,16 @@ class LibraryRepository(
         scope.launch {
             client.newMessageUpdates.collect { update ->
                 val m = update.message
+                // A post still being sent has a temporary id; it is stored once sending succeeds.
+                if (m.sendingState != null) return@collect
                 val ch = channels.get(m.chatId) ?: return@collect
                 if (Telegram.toTrack(m) == null && Telegram.toVideo(m) == null && Telegram.toPhoto(m) == null) return@collect
                 store(listOf(m))
                 channels.upsert(ch.copy(newestSeenId = maxOf(ch.newestSeenId, m.id), trackCount = tracks.countFor(m.chatId)))
             }
+        }
+        scope.launch {
+            client.messageSendSucceededUpdates.collect { update -> addMessage(update.message) }
         }
         scope.launch {
             client.deleteMessagesUpdates.collect { update ->

@@ -76,5 +76,39 @@ class Prefs(context: Context) {
     fun viewMode(list: String): Int = sp.getInt("view_$list", 0)
     fun setViewMode(list: String, mode: Int) = sp.edit().putInt("view_$list", mode).apply()
 
+    // ---------- Folder sync ----------
+
+    /** The phone folder that is kept in step with a channel (a document tree URI), or null. */
+    var syncFolder: String?
+        get() = sp.getString("sync_folder", null)
+        set(value) = sp.edit().putString("sync_folder", value).apply()
+
+    /** The channel the folder syncs with, 0 = none. */
+    var syncChat: Long
+        get() = sp.getLong("sync_chat", 0)
+        set(value) = sp.edit().putLong("sync_chat", value).apply()
+
+    var syncEnabled: Boolean
+        get() = sp.getBoolean("sync_enabled", false)
+        set(value) = sp.edit().putBoolean("sync_enabled", value).apply()
+
+    var syncWifiOnly: Boolean
+        get() = sp.getBoolean("sync_wifi_only", true)
+        set(value) = sp.edit().putBoolean("sync_wifi_only", value).apply()
+
+    /** Which channel tracks are copied to the phone: 0 none, 1 only posts newer than when sync was set up, 2 all. */
+    var syncDownloadMode: Int
+        get() = sp.getInt("sync_download_mode", 1)
+        set(value) = sp.edit().putInt("sync_download_mode", value).apply()
+
+    /** Unix time (seconds) when sync was set up; "new posts" means posts after this. */
+    var syncSince: Long
+        get() = sp.getLong("sync_since", 0)
+        set(value) = sp.edit().putLong("sync_since", value).apply()
+
+    var syncLastResult: String
+        get() = sp.getString("sync_last_result", "") ?: ""
+        set(value) = sp.edit().putString("sync_last_result", value).apply()
+
     fun clear() = sp.edit().clear().commit()
 }
