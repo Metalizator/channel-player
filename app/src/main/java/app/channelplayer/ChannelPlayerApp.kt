@@ -9,6 +9,9 @@ import app.channelplayer.data.Prefs
 import app.channelplayer.data.Telegram
 import app.channelplayer.data.MediaSaver
 import app.channelplayer.data.UpdateManager
+import app.channelplayer.data.FolderSync
+import app.channelplayer.data.Playlists
+import app.channelplayer.sync.SyncWorker
 import app.channelplayer.playback.PlayerConnection
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,12 +39,12 @@ class AppContainer(app: Application) {
     val backup = BackupManager(app, prefs, db, telegram)
     val updates = UpdateManager(app, telegram)
     val saver = MediaSaver(app, telegram)
-    val sync = app.channelplayer.data.FolderSync(app, prefs, db, telegram, library)
-    val playlists = app.channelplayer.data.Playlists(app, prefs, db)
+    val sync = FolderSync(app, prefs, db, telegram, library)
+    val playlists = Playlists(app, prefs, db)
 
     init {
         library.onScanFinished = { backup.autoBackupIfDue() }
-        app.channelplayer.sync.SyncWorker.schedule(app, prefs)
+        SyncWorker.schedule(app, prefs)
     }
 
     /** Created on first use from the main thread. */
