@@ -361,29 +361,49 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The section a link opened in: 0 Music, 3 Videos, 4 Photos. MainScreen switches to it. */
     val openTab = MutableStateFlow<Int?>(null)
 
+    /** Posts opened from pinned-post links, newest last. The pinned dialog shows the last one, with Back. */
+    val postStack = MutableStateFlow<List<app.channelplayer.data.PinnedPost>>(emptyList())
+    val linkLoading = MutableStateFlow(false)
+
     /**
-     * Opens a link from a pinned post. A post with a song, video or photo opens in its section here;
-     * anything else (text posts, websites, other chats) opens in Telegram or the browser.
+     * Follows a link from a pinned post inside the app: a song or video in your library plays,
+     * a photo opens in Photos, and any other post (text menus, posts from channels not added) opens
+     * here as a post with its own links. Only links that aren't Telegram posts go to Telegram or the browser.
      */
     fun openLink(context: android.content.Context, url: String) = viewModelScope.launch {
-        val key = linkKey(url)
-        if (key != null) {
-            val (chat, msg) = key
-            val tab = when {
-                c.db.tracks().byKey(chat, msg).first().isNotEmpty() -> 0
-                c.db.videos().byKey(chat, msg).first().isNotEmpty() -> 3
-                c.db.photos().byKey(chat, msg).first().isNotEmpty() -> 4
-                else -> null
-            }
-            if (tab != null) {
-                channelFilter.value = 0
-                playlist.value = null
-                when (tab) { 0 -> query.value = url; 3 -> videoQuery.value = url; else -> photoQuery.value = url }
-                pinnedFor.value = null
-                openTab.value = tab
+        linkLoading.value = true
+        try {
+            val post = if (url.contains("t.me/") || url.contains("telegram.me/") || url.startsWith("tg://")) telegram.postByLink(url) else null
+            if (post != null) {
+                val chat = post.chatId
+                val msg = post.messageId
+                c.db.tracks().byKey(chat, msg).first().firstOrNull()?.let { player.play(listOf(it)); toast.value = "Playing ${it.title}"; return@launch }
+                c.db.videos().byKey(chat, msg).first().firstOrNull()?.let { player.playVideo(it); toast.value = "Playing video"; return@launch }
+                if (c.db.photos().byKey(chat, msg).first().isNotEmpty()) {
+                    channelFilter.value = 0
+                    photoQuery.value = url
+                    pinnedFor.value = null
+                    postStack.value = emptyList()
+                    openTab.value = 4
+                    return@launch
+                }
+                postStack.value = postStack.value + post.copy(text = post.text, links = post.links + listOfNotNull(
+                    if (post.kind.isNotEmpty()) app.channelplayer.data.PostLink("Open in Telegram", url, external = true) else null,
+                ))
                 return@launch
             }
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                toast.value = "No app can open this link"
+            }
+        } finally {
+            linkLoading.value = false
         }
+    }
+
+    /** Opens a link in Telegram itself (used by the post's "Open in Telegram" button). */
+    fun openExternal(context: android.content.Context, url: String) {
         try {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) {

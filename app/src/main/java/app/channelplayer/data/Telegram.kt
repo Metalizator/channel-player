@@ -54,8 +54,8 @@ data class ChatSummary(val id: Long, val title: String, val isChannel: Boolean)
 /** A chat found from a link. If [needsJoin], adding it joins it first (private invite links). */
 data class LinkedChat(val chat: ChatSummary, val needsJoin: Boolean, val memberCount: Int = 0)
 
-data class PostLink(val label: String, val url: String)
-data class PinnedPost(val messageId: Long, val text: String, val links: List<PostLink>)
+data class PostLink(val label: String, val url: String, val external: Boolean = false)
+data class PinnedPost(val messageId: Long, val text: String, val links: List<PostLink>, val chatId: Long = 0, val kind: String = "")
 
 class TelegramException(val code: Int, message: String) : IOException(message)
 
@@ -276,26 +276,42 @@ class Telegram(
             is TdlResult.Success -> r.result.messages.toList()
             is TdlResult.Failure -> throw IOException(r.message)
         }
-        return messages.mapNotNull { m ->
-            val text: dev.g000sha256.tdl.dto.FormattedText = when (val c = m.content) {
-                is dev.g000sha256.tdl.dto.MessageText -> c.text
-                is MessagePhoto -> c.caption
-                is MessageVideo -> c.caption
-                is MessageAudio -> c.caption
-                is MessageDocument -> c.caption
-                else -> return@mapNotNull null
-            }
-            val links = text.entities.mapNotNull { e ->
-                val label = runCatching { text.text.substring(e.offset, e.offset + e.length) }.getOrNull()?.trim() ?: return@mapNotNull null
-                when (val t = e.type) {
-                    is dev.g000sha256.tdl.dto.TextEntityTypeTextUrl -> PostLink(label.ifBlank { t.url }, t.url)
-                    is dev.g000sha256.tdl.dto.TextEntityTypeUrl -> PostLink(label, if (label.contains("://")) label else "https://$label")
-                    is dev.g000sha256.tdl.dto.TextEntityTypeMention -> PostLink(label, "https://t.me/" + label.removePrefix("@"))
-                    else -> null
-                }
-            }
-            PinnedPost(m.id, text.text, links)
+        return messages.mapNotNull { postOf(it) }
+    }
+
+    /** The post a t.me link points to, or null if the link isn't a post this account can see. */
+    suspend fun postByLink(url: String): PinnedPost? {
+        val info = (client.getMessageLinkInfo(url) as? TdlResult.Success)?.result ?: return null
+        val m = info.message ?: return null
+        return postOf(m) ?: PinnedPost(m.id, "", emptyList(), m.chatId, "post")
+    }
+
+    private fun postOf(m: Message): PinnedPost? {
+        val text: dev.g000sha256.tdl.dto.FormattedText = when (val c = m.content) {
+            is dev.g000sha256.tdl.dto.MessageText -> c.text
+            is MessagePhoto -> c.caption
+            is MessageVideo -> c.caption
+            is MessageAudio -> c.caption
+            is MessageDocument -> c.caption
+            else -> return null
         }
+        val links = text.entities.mapNotNull { e ->
+            val label = runCatching { text.text.substring(e.offset, e.offset + e.length) }.getOrNull()?.trim() ?: return@mapNotNull null
+            when (val t = e.type) {
+                is dev.g000sha256.tdl.dto.TextEntityTypeTextUrl -> PostLink(label.ifBlank { t.url }, t.url)
+                is dev.g000sha256.tdl.dto.TextEntityTypeUrl -> PostLink(label, if (label.contains("://")) label else "https://$label")
+                is dev.g000sha256.tdl.dto.TextEntityTypeMention -> PostLink(label, "https://t.me/" + label.removePrefix("@"))
+                else -> null
+            }
+        }
+        val kind = when (val c = m.content) {
+            is MessageAudio -> "song"
+            is MessageVideo -> "video"
+            is MessagePhoto -> "photo"
+            is MessageDocument -> "file"
+            else -> ""
+        }
+        return PinnedPost(m.id, text.text, links, m.chatId, kind)
     }
 
     suspend fun photoPath(chatId: Long, messageId: Long, full: Boolean): String? {

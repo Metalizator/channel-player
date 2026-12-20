@@ -81,7 +81,7 @@ fun AddByLinkDialog(vm: MainViewModel, onClose: () -> Unit) {
     )
 }
 
-/** A channel's pinned posts as a menu. Tapping a link opens the post in its section, or in Telegram. */
+/** A channel's pinned posts as a menu. Links open the posts they point to right here, with Back. */
 @Composable
 fun PinnedPostsDialog(vm: MainViewModel) {
     val chatId by vm.pinnedFor.collectAsStateWithLifecycle()
@@ -89,14 +89,29 @@ fun PinnedPostsDialog(vm: MainViewModel) {
     val channels by vm.channels.collectAsStateWithLifecycle()
     val posts by vm.pinned.collectAsStateWithLifecycle()
     val error by vm.pinnedError.collectAsStateWithLifecycle()
+    val stack by vm.postStack.collectAsStateWithLifecycle()
+    val loading by vm.linkLoading.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    LaunchedEffect(id) { vm.loadPinned(id) }
-    val close = { vm.pinnedFor.value = null }
+    LaunchedEffect(id) { vm.postStack.value = emptyList(); vm.loadPinned(id) }
+    val close = { vm.pinnedFor.value = null; vm.postStack.value = emptyList() }
+    val back = { vm.postStack.value = vm.postStack.value.dropLast(1) }
+    androidx.activity.compose.BackHandler(stack.isNotEmpty()) { back() }
+    val onLink = { link: app.channelplayer.data.PostLink ->
+        if (link.external) vm.openExternal(context, link.url) else vm.openLink(context, link.url)
+    }
     AlertDialog(
-        onDismissRequest = close,
-        title = { Text("Pinned posts") },
+        onDismissRequest = { if (stack.isNotEmpty()) back() else close() },
+        title = { Text(if (stack.isEmpty()) "Pinned posts" else "Post") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (loading) androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+                val top = stack.lastOrNull()
+                if (top != null) {
+                    LazyColumn(Modifier.heightIn(max = 520.dp)) {
+                        item { PostCard(top, maxLines = Int.MAX_VALUE, opened = true, onLink = onLink) }
+                    }
+                    return@Column
+                }
                 if (channels.size > 1) ChoiceRow(
                     "Channel",
                     channels.map { vm.channelName(it) to it.chatId },
@@ -108,26 +123,40 @@ fun PinnedPostsDialog(vm: MainViewModel) {
                     list.isEmpty() -> Text(error ?: "This channel has no pinned posts.")
                     else -> LazyColumn(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(list, key = { it.messageId }) { post ->
-                            Card(Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (post.text.isNotBlank()) Text(
-                                        post.text,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = if (post.links.isEmpty()) 8 else 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    post.links.forEach { link ->
-                                        OutlinedButton(onClick = { vm.openLink(context, link.url) }, modifier = Modifier.fillMaxWidth()) {
-                                            Text(link.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        }
-                                    }
-                                }
-                            }
+                            PostCard(post, maxLines = if (post.links.isEmpty()) 8 else 3, onLink = onLink)
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton(onClick = close) { Text("Close") } },
+        confirmButton = {
+            if (stack.isNotEmpty()) TextButton(onClick = back) { Text("Back") }
+            else TextButton(onClick = close) { Text("Close") }
+        },
+        dismissButton = { if (stack.isNotEmpty()) TextButton(onClick = close) { Text("Close") } },
     )
+}
+
+@Composable
+private fun PostCard(post: app.channelplayer.data.PinnedPost, maxLines: Int, opened: Boolean = false, onLink: (app.channelplayer.data.PostLink) -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (opened && post.kind.isNotEmpty()) Text(
+                "This ${post.kind} isn't in your library here, so it opens in Telegram.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (post.text.isNotBlank()) Text(
+                post.text,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
+            post.links.forEach { link ->
+                OutlinedButton(onClick = { onLink(link) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(link.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
 }
