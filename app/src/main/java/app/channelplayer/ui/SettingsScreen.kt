@@ -196,7 +196,7 @@ private fun FolderSyncSection(vm: MainViewModel) {
     Text("Folder sync", style = MaterialTheme.typography.titleMedium)
     Text(
         "Keeps a music folder on this phone and one channel in step. New songs in the folder are posted to the channel, " +
-            "and new songs in the channel are downloaded into the folder. Nothing is ever deleted on either side. " +
+            "and new songs in the channel are downloaded into the folder. Nothing is deleted on either side unless you turn it on below. " +
             "If a file with the same name is on both sides, the phone's file is kept.",
         style = MaterialTheme.typography.bodyMedium,
     )
@@ -237,6 +237,7 @@ private fun FolderSyncSection(vm: MainViewModel) {
         Checkbox(prefs.syncEnabled, { vm.setSyncEnabled(it) }, enabled = prefs.syncFolder != null && chosen != null)
         Text("Sync automatically in the background (about every hour)")
     }
+    DeletionSyncOptions(vm)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         when {
             status.running -> OutlinedButton(onClick = { vm.pauseSync() }, enabled = !status.stopping) {
@@ -280,6 +281,71 @@ private fun FolderSyncSection(vm: MainViewModel) {
     }
     if (status.message.isNotBlank()) {
         Text(status.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** The two opt-in deletion directions, and the confirm card when a lot would be deleted at once. */
+@Composable
+private fun DeletionSyncOptions(vm: MainViewModel) {
+    val prefs = vm.prefs
+    var confirm by remember { mutableStateOf<String?>(null) }
+    Text("Deleting songs", style = MaterialTheme.typography.bodyMedium)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(prefs.syncDeletePosts, { on -> if (on) confirm = "posts" else vm.setSyncDeletePosts(false) })
+        Text("When I delete a song from the folder, delete its post in the channel")
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(prefs.syncDeleteFiles, { on -> if (on) confirm = "files" else vm.setSyncDeleteFiles(false) })
+        Text("When a post is deleted in the channel, delete the song from the folder")
+    }
+    Text(
+        "Both are off unless you turn them on. Only songs that sync has paired are deleted, and songs deleted before you " +
+            "turn an option on are left alone. Telegram doesn't report posts deleted while the app is closed, so the whole " +
+            "channel is re-checked about twice a day and when you tap Sync now. If a lot disappears at once, sync asks first.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (prefs.syncHeldPosts > 0) HeldDeletion(
+        "${prefs.syncHeldPosts} songs are gone from the folder. Delete their posts from the channel too? This can't be undone.",
+        yes = "Delete posts", onYes = { vm.approveHeldPosts() }, onNo = { vm.setSyncDeletePosts(false) },
+    )
+    if (prefs.syncHeldFiles > 0) HeldDeletion(
+        "${prefs.syncHeldFiles} posts are gone from the channel. Delete their songs from the phone too? This can't be undone.",
+        yes = "Delete songs", onYes = { vm.approveHeldFiles() }, onNo = { vm.setSyncDeleteFiles(false) },
+    )
+    confirm?.let { which ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(if (which == "posts") "Delete posts too?" else "Delete phone songs too?") },
+            text = {
+                Text(
+                    if (which == "posts") "From now on, deleting a song from the folder deletes its post in the channel for everyone. " +
+                        "Songs you already deleted stay in the channel."
+                    else "From now on, deleting a post in the channel deletes the song from the folder on this phone. " +
+                        "Posts already deleted are left alone. If you changed the file on the phone, the phone's copy is kept."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (which == "posts") vm.setSyncDeletePosts(true) else vm.setSyncDeleteFiles(true)
+                    confirm = null
+                }) { Text("Turn on") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun HeldDeletion(text: String, yes: String, onYes: () -> Unit, onNo: () -> Unit) {
+    androidx.compose.material3.Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text(text, style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onYes) { Text(yes) }
+                OutlinedButton(onClick = onNo) { Text("Keep, turn off") }
+            }
+        }
     }
 }
 

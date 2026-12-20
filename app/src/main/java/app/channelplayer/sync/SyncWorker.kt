@@ -43,7 +43,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     if (s.running) try { setForeground(foregroundInfo(s.message)) } catch (_: Exception) {}
                 }
             }
-            val r = c.sync.run()
+            val r = c.sync.run(manual = inputData.getBoolean(KEY_MANUAL, false))
             updates.cancel()
             r
         }

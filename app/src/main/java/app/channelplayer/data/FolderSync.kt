@@ -37,12 +37,15 @@ import java.text.DateFormat
 import java.util.Date
 
 /**
- * Keeps a phone folder and a channel in step, adding only (nothing is ever deleted on either side).
+ * Keeps a phone folder and a channel in step. By default it only adds; deleting can be turned on per direction.
  *
  * - Music files in the folder that the channel doesn't have are posted to the channel as audio.
  * - Channel tracks the folder doesn't have are downloaded into the folder (only new posts by default).
  * - Files are matched by file name, and every pairing is remembered, so nothing is copied twice.
  * - If the same name exists on both sides, the phone's file is kept as it is.
+ * - Optional, off by default: a song deleted from the folder has its post deleted ([Prefs.syncDeletePosts]), and a
+ *   post deleted in the channel has its file deleted ([Prefs.syncDeleteFiles]). Only paired files are touched,
+ *   deletions from before the option was turned on are left alone, and a large batch waits for your OK.
  */
 class FolderSync(
     private val context: Context,
@@ -81,9 +84,9 @@ class FolderSync(
     }
 
     /** Runs one sync pass. Returns false if it should be retried later (for example no Wi-Fi). */
-    suspend fun run(): Boolean = mutex.withLock {
+    suspend fun run(manual: Boolean = false): Boolean = mutex.withLock {
         try {
-            val done = runLocked()
+            val done = runLocked(manual)
             done
         } catch (e: kotlinx.coroutines.CancellationException) {
             finish("Interrupted (for example Wi-Fi dropped). It continues where it stopped on the next run.")
@@ -101,8 +104,16 @@ class FolderSync(
         _status.value = Status(running = false, message = stamped)
     }
 
-    private suspend fun runLocked(): Boolean {
+    // Counted per run and added to the summary.
+    private var removedPosts = 0
+    private var removedFiles = 0
+    private val notes = ArrayList<String>()
+
+    private suspend fun runLocked(manual: Boolean): Boolean {
         stopRequested.set(false)
+        removedPosts = 0
+        removedFiles = 0
+        notes.clear()
         if (prefs.syncPaused) return true.also { finish("Paused. Tap Resume to continue.") }
         val folder = prefs.syncFolder?.let(Uri::parse) ?: return true.also { finish("Choose a folder first.") }
         val chatId = prefs.syncChat.takeIf { it != 0L } ?: return true.also { finish("Choose a channel first.") }
@@ -137,6 +148,13 @@ class FolderSync(
         var uploaded = 0
         var downloaded = 0
         var failed = 0
+
+        // 0. Songs deleted from the folder → delete their posts (opt-in).
+        if (prefs.syncDeletePosts && networkAllowed()) {
+            deletePostsOfRemovedFiles(chatId, local)
+            pairedPaths.clear(); pairedMessages.clear()
+            db.sync().forChat(chatId).forEach { pairedPaths += it.path; pairedMessages += it.messageId }
+        }
 
         // Files from an upload that was cut off (app closed or updated) are finished by Telegram itself
         // when it starts again, so don't post them a second time. Old leftovers are cleaned up.
@@ -181,11 +199,19 @@ class FolderSync(
             if (noNetwork) return false.also { finish(summary(uploaded, downloaded, failed) + " Waiting for Wi-Fi.") }
         }
 
+        // 2a. Posts deleted in the channel → delete their files (opt-in).
+        if (prefs.syncDeleteFiles) {
+            if (!deleteFilesOfRemovedPosts(chatId, local, manual)) {
+                return true.also { finish(summary(uploaded, downloaded, failed) + " Paused. Tap Resume to continue.") }
+            }
+        }
+        val channelTracksNow = if (prefs.syncDeleteFiles) db.tracks().allFor(chatId) else channelTracks
+
         // 2. Channel → phone
         val mode = prefs.syncDownloadMode
         if (mode != 0) {
             val since = prefs.syncSince
-            val toDownload = channelTracks
+            val toDownload = channelTracksNow
                 .filter { it.messageId !in pairedMessages }
                 .filter { it.fileName.isBlank() || it.fileName.lowercase() !in localNames }
                 .filter { mode == 2 || it.date >= since }
@@ -212,13 +238,170 @@ class FolderSync(
         return true
     }
 
-    private fun summary(up: Int, down: Int, failed: Int): String = when {
-        up == 0 && down == 0 && failed == 0 -> "Everything is in sync."
-        else -> listOfNotNull(
-            if (up > 0) "$up uploaded" else null,
-            if (down > 0) "$down downloaded" else null,
-            if (failed > 0) "$failed failed (will retry)" else null,
-        ).joinToString(", ") + "."
+    private fun summary(up: Int, down: Int, failed: Int): String {
+        val counts = if (up == 0 && down == 0 && failed == 0 && removedPosts == 0 && removedFiles == 0) {
+            "Everything is in sync."
+        } else {
+            listOfNotNull(
+                if (up > 0) "$up uploaded" else null,
+                if (down > 0) "$down downloaded" else null,
+                if (removedPosts > 0) "$removedPosts deleted from the channel" else null,
+                if (removedFiles > 0) "$removedFiles deleted from the phone" else null,
+                if (failed > 0) "$failed failed (will retry)" else null,
+            ).joinToString(", ") + "."
+        }
+        return (listOf(counts) + notes).joinToString(" ")
+    }
+
+    // ---------- Deletion sync ----------
+
+    /** More than this many deletions in one go is held until you confirm, in case a folder or channel vanished. */
+    private fun bigBatch(paired: Int): Int = maxOf(20, paired / 10)
+
+    /**
+     * Files that were paired with a post but are no longer in the folder: their posts are deleted.
+     * A file that only moved to another subfolder is still paired through its new path, so it doesn't count.
+     */
+    private suspend fun deletePostsOfRemovedFiles(chatId: Long, local: List<LocalFile>) {
+        val localPaths = local.mapTo(HashSet()) { it.path }
+        val pairs = db.sync().forChat(chatId)
+        val trackIds = db.tracks().idsFor(chatId).toHashSet()
+        val stillPaired = pairs.filter { it.path in localPaths }.mapTo(HashSet()) { it.messageId }
+        // A file you brought back counts as synced again.
+        pairs.filter { it.gone && it.path in localPaths && it.messageId in trackIds }.map { it.path }
+            .chunked(500).forEach { db.sync().setGone(it, false) }
+        val missing = pairs.filter { it.path !in localPaths }
+        // Rows for files that moved, or whose post is gone too, only need forgetting.
+        val stale = missing.filter { it.messageId in stillPaired || (!it.gone && it.messageId !in trackIds) }
+        stale.map { it.path }.chunked(500).forEach { db.sync().delete(it) }
+        val removed = missing.filter { !it.gone && it.messageId !in stillPaired && it.messageId in trackIds }
+        prefs.syncHeldPosts = 0
+
+        if (prefs.syncDeletePostsBaseline) {
+            // Just turned on: what was deleted before stays in the channel.
+            removed.map { it.path }.chunked(500).forEach { db.sync().setGone(it, true) }
+            prefs.syncDeletePostsBaseline = false
+            return
+        }
+        if (removed.isEmpty()) { prefs.syncApprovePosts = false; return }
+        if (local.isEmpty()) {
+            notes += "The folder looks empty, so no posts were deleted."
+            return
+        }
+        if (removed.size > bigBatch(pairs.size) && !prefs.syncApprovePosts) {
+            prefs.syncHeldPosts = removed.size
+            notes += "${removed.size} songs are gone from the folder. Confirm in Settings → Folder sync before their posts are deleted."
+            return
+        }
+        prefs.syncApprovePosts = false
+
+        // Exact copies of the same song (same name and size) go too, or they would be downloaded back.
+        val tracks = db.tracks().allFor(chatId)
+        val byId = tracks.associateBy { it.messageId }
+        val removedKeys = removed.mapNotNull { byId[it.messageId] }.map { it.fileName.lowercase() to it.sizeBytes }.toHashSet()
+        val copies = tracks.filter {
+            it.messageId !in stillPaired && it.fileName.isNotBlank() && (it.fileName.lowercase() to it.sizeBytes) in removedKeys
+        }.map { it.messageId }
+        val ids = (removed.map { it.messageId } + copies).distinct()
+        say("Deleting ${ids.size} posts of songs removed from the folder…")
+
+        var refused = 0
+        for (chunk in ids.chunked(100)) {
+            when (val r = telegram.client.deleteMessages(chatId, chunk.toLongArray(), true)) {
+                is TdlResult.Success -> {
+                    library.removeTracks(chatId, chunk)
+                    val set = chunk.toHashSet()
+                    db.sync().delete(removed.filter { it.messageId in set }.map { it.path })
+                    removedPosts += chunk.size
+                }
+                is TdlResult.Failure -> {
+                    Log.w(TAG, "delete posts failed: ${r.code} ${r.message}")
+                    refused += chunk.size
+                }
+            }
+        }
+        if (refused > 0) notes += "Couldn't delete $refused posts: you need to be the channel's owner or an admin who can delete posts. Will retry."
+    }
+
+    /**
+     * Posts that were paired with a file but no longer exist in the channel: their files are deleted.
+     * Deletions seen live are already gone from the library; the whole channel is also re-checked about
+     * twice a day (and on Sync now) for posts deleted while the app was closed.
+     * Returns false if pause was pressed during the check.
+     */
+    private suspend fun deleteFilesOfRemovedPosts(chatId: Long, local: List<LocalFile>, manual: Boolean): Boolean {
+        val baseline = prefs.syncDeleteFilesBaseline
+        val sinceCheck = System.currentTimeMillis() - prefs.syncLastChannelCheck
+        val due = baseline || sinceCheck > CHANNEL_CHECK_EVERY || (manual && sinceCheck > MANUAL_CHECK_GAP)
+        var checked = false
+        if (due && networkAllowed()) {
+            say("Checking the channel for deleted posts…")
+            val live = library.liveTrackIds(
+                chatId,
+                progress = { n -> say("Checking the channel for deleted posts… $n found") },
+                shouldStop = { stopRequested.get() },
+            )
+            if (stopRequested.get()) return false
+            val known = db.tracks().idsFor(chatId)
+            when {
+                live == null -> notes += "Couldn't check the channel for deleted posts. Will try again later."
+                // A walk that finds far fewer posts than we know is more likely a Telegram hiccup than a mass deletion.
+                known.size >= 50 && live.ids.size < known.size / 2 ->
+                    notes += "The channel check found only ${live.ids.size} of ${known.size} songs, so nothing was deleted. Will check again later."
+                else -> {
+                    library.removeTracks(chatId, known.filter { it !in live.ids && it <= live.newestAtStart })
+                    prefs.syncLastChannelCheck = System.currentTimeMillis()
+                    checked = true
+                }
+            }
+        }
+        // Turning this on only counts posts deleted from now on, which needs one finished check first.
+        if (baseline && !checked) return true
+
+        val localByPath = local.associateBy { it.path }
+        val trackIds = db.tracks().idsFor(chatId).toHashSet()
+        val pairs = db.sync().forChat(chatId)
+        val removed = pairs.filter { !it.gone && it.messageId !in trackIds && it.path in localByPath }
+        prefs.syncHeldFiles = 0
+
+        if (baseline) {
+            removed.map { it.path }.chunked(500).forEach { db.sync().setGone(it, true) }
+            prefs.syncDeleteFilesBaseline = false
+            return true
+        }
+        if (removed.isEmpty()) { prefs.syncApproveFiles = false; return true }
+        if (removed.size > bigBatch(pairs.size) && !prefs.syncApproveFiles) {
+            prefs.syncHeldFiles = removed.size
+            notes += "${removed.size} posts are gone from the channel. Confirm in Settings → Folder sync before their songs are deleted from the phone."
+            return true
+        }
+        prefs.syncApproveFiles = false
+
+        var kept = 0
+        for ((i, p) in removed.withIndex()) {
+            val f = localByPath.getValue(p.path)
+            say("Deleting ${i + 1} of ${removed.size} from the phone: ${f.name}")
+            // The phone wins: a file that changed since it was synced is kept, and posted again as a new song.
+            if (f.size != p.sizeBytes && p.sizeBytes > 0) {
+                db.sync().delete(listOf(p.path))
+                kept++
+                continue
+            }
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    DocumentsContract.deleteDocument(context.contentResolver, f.uri)
+                } catch (e: Exception) {
+                    Log.w(TAG, "delete ${f.path} failed", e)
+                    false
+                }
+            }
+            if (ok) {
+                db.sync().delete(listOf(p.path))
+                removedFiles++
+            }
+        }
+        if (kept > 0) notes += "$kept changed songs were kept on the phone and will be posted again."
+        return true
     }
 
     // ---------- Duplicates ----------
@@ -422,6 +605,8 @@ class FolderSync(
     companion object {
         private const val TAG = "FolderSync"
         private const val PARALLEL_UPLOADS = 3
+        private const val CHANNEL_CHECK_EVERY = 12 * 3600_000L
+        private const val MANUAL_CHECK_GAP = 10 * 60_000L
         val MUSIC_EXTENSIONS = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "alac", "aiff", "aif", "ape", "mka")
         val PLAYLIST_EXTENSIONS = setOf("m3u", "m3u8", "pls")
     }

@@ -233,6 +233,52 @@ class LibraryRepository(
         }
     }
 
+    /** What a fresh walk of a channel found: every music post id, and the newest id when the walk started. */
+    class LiveIds(val ids: Set<Long>, val newestAtStart: Long)
+
+    /**
+     * Asks Telegram for every music post in a channel right now, 100 per request (about 160 requests for
+     * 8000 songs). Telegram doesn't report posts deleted while the app was closed, so this is how they are found.
+     * Returns null if the walk couldn't finish, so nothing is treated as deleted on a partial answer.
+     */
+    suspend fun liveTrackIds(chatId: Long, progress: (Int) -> Unit, shouldStop: () -> Boolean): LiveIds? {
+        val ids = HashSet<Long>()
+        var newestAtStart = 0L
+        try {
+            client.openChat(chatId)
+            for (phase in 0..1) {
+                var from = 0L
+                while (true) {
+                    if (shouldStop()) return null
+                    val page = tg {
+                        client.searchChatMessages(
+                            chatId = chatId, query = "", fromMessageId = from, offset = 0,
+                            limit = PAGE_SIZE, filter = filterFor(phase),
+                        )
+                    }
+                    if (from == 0L) newestAtStart = maxOf(newestAtStart, page.messages.maxOfOrNull { it.id } ?: 0L)
+                    page.messages.forEach { ids += it.id }
+                    progress(ids.size)
+                    if (page.nextFromMessageId == 0L || page.messages.isEmpty()) break
+                    from = page.nextFromMessageId
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Re-check of $chatId failed", e)
+            return null
+        }
+        return LiveIds(ids, newestAtStart)
+    }
+
+    /** Forgets tracks whose posts no longer exist. */
+    suspend fun removeTracks(chatId: Long, ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        for (chunk in ids.chunked(500)) tracks.delete(chatId, chunk)
+        channels.get(chatId)?.let { channels.upsert(it.copy(trackCount = tracks.countFor(chatId))) }
+    }
+
     suspend fun waitUntilSignedIn() {
         telegram.auth.filter { it == AuthState.Ready }.first()
     }
