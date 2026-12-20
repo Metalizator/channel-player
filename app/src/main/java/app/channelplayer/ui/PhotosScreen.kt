@@ -61,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -248,23 +249,38 @@ fun PhotoViewer(vm: MainViewModel, startIndex: Int, onClose: (lastIndex: Int) ->
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = { onClose(pager.currentPage) }) { Icon(Icons.Default.Close, "Close", tint = Color.White) }
-                Text("${pager.currentPage + 1} / ${photos.size}", color = Color.White, modifier = Modifier.weight(1f))
+                Text("${pager.currentPage + 1} / ${photos.size}", color = Color.White, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f))
                 IconButton(onClick = { rotations[current.key] = ((rotations[current.key] ?: 0) + 90) % 360; rotationTick++ }) {
                     Icon(Icons.Default.RotateRight, "Rotate", tint = Color.White)
                 }
                 IconButton(onClick = { slideshow = !slideshow; if (slideshow) chrome = false }) {
                     Icon(if (slideshow) Icons.Default.Pause else Icons.Default.PlayArrow, "Slideshow", tint = Color.White)
                 }
-                IconButton(onClick = { vm.savePhoto(current) }) { Icon(Icons.Default.Download, "Save to Pictures", tint = Color.White) }
-                IconButton(onClick = { vm.share(context, current.chatId, current.messageId, "photo", "image/*") }) {
-                    Icon(Icons.Default.Share, "Share", tint = Color.White)
-                }
-                IconButton(onClick = { vm.openInTelegram(context, current.chatId, current.messageId) }) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, "Open in Telegram", tint = Color.White)
-                }
-                IconButton(onClick = { info = true }) { Icon(Icons.Default.Info, "Details", tint = Color.White) }
-                IconButton(onClick = { onClose(pager.currentPage) }) {
-                    Icon(Icons.AutoMirrored.Filled.ViewList, "Show in list", tint = Color.White)
+                var more by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { more = true }) { Icon(Icons.Default.MoreVert, "More", tint = Color.White) }
+                    androidx.compose.material3.DropdownMenu(more, { more = false }) {
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Show in list") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ViewList, null) },
+                            onClick = { more = false; onClose(pager.currentPage) },
+                        )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Save to Pictures") }, leadingIcon = { Icon(Icons.Default.Download, null) },
+                            onClick = { more = false; vm.savePhoto(current) },
+                        )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Share") }, leadingIcon = { Icon(Icons.Default.Share, null) },
+                            onClick = { more = false; vm.share(context, current.chatId, current.messageId, "photo", "image/*") },
+                        )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Open in Telegram") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, null) },
+                            onClick = { more = false; vm.openInTelegram(context, current.chatId, current.messageId) },
+                        )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Details") }, leadingIcon = { Icon(Icons.Default.Info, null) },
+                            onClick = { more = false; info = true },
+                        )
+                    }
                 }
             }
             if (current.caption.isNotBlank()) {
