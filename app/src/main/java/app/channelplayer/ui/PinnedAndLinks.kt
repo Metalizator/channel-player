@@ -96,7 +96,7 @@ fun PinnedPostsDialog(vm: MainViewModel) {
     val close = { vm.pinnedFor.value = null; vm.postStack.value = emptyList() }
     val back = { vm.postStack.value = vm.postStack.value.dropLast(1) }
     androidx.activity.compose.BackHandler(stack.isNotEmpty()) { back() }
-    val onLink = { link: app.channelplayer.data.PostLink ->
+    val onLink: (app.channelplayer.data.PostLink) -> Unit = { link ->
         if (link.external) vm.openExternal(context, link.url) else vm.openLink(context, link.url)
     }
     AlertDialog(
