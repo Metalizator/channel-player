@@ -117,7 +117,7 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
         // Fixed header: search stays visible while the grid scrolls.
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
-                Text("Videos", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
                 Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ViewModeButton(mode) { mode = it; vm.prefs.setViewMode("videos", it) }
             }
@@ -132,18 +132,7 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (channels.size > 1) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { FilterChip(filter == 0L, { vm.channelFilter.value = 0 }, { Text("All · ${fmt.format(counts.values.sum())}") }) }
-                    items(channels, key = { it.chatId }) { ch ->
-                        FilterChip(
-                            filter == ch.chatId,
-                            { vm.channelFilter.value = ch.chatId },
-                            { Text("${ch.title} · ${fmt.format(counts[ch.chatId] ?: 0)}", maxLines = 1) },
-                        )
-                    }
-                }
-            }
+            ChannelDropdown(vm, counts, counts.values.sum())
         }
     Box(Modifier.fillMaxSize()) {
     LazyVerticalGrid(

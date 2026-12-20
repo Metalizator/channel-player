@@ -69,6 +69,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 0 = all channels, otherwise only this chat. */
     val channelFilter = MutableStateFlow(0L)
 
+    /** Set by the side menu's Playlists item: Music opens its playlist list. */
+    val openPlaylistMenu = MutableStateFlow(false)
+
     /** The playlist shown in Music instead of the whole library, or null. */
     val playlist = MutableStateFlow<String?>(null)
     val playlists: StateFlow<List<app.channelplayer.data.PlaylistEntity>> = c.db.playlists().all()
@@ -200,7 +203,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         get() = prefs.videoLeaveMode
         set(value) { prefs.videoLeaveMode = value }
 
-    val channels = library.channelsFlow.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    /** Your channels, using the name you chose with "Show name as…" where there is one, sorted by that name. */
+    val channels = library.channelsFlow.combine(c.prefs.aliases) { list, names ->
+        list.map { ch -> names[ch.chatId]?.let { ch.copy(title = it) } ?: ch }.sortedBy { it.title.lowercase() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun channelName(ch: app.channelplayer.data.ChannelEntity): String = ch.title
     val trackCount = library.trackCount.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val scanError = library.scanError
 
@@ -431,6 +439,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Bumped when a sync setting changes, so the settings screen redraws. */
     val syncSettingsChanged = MutableStateFlow(0)
 
+    /** The sync channel's songs with album, genre and year where known. */
+    val syncLibrary: StateFlow<List<app.channelplayer.data.TaggedTrack>> = syncSettingsChanged
+        .map { prefs.syncChat }
+        .distinctUntilChanged()
+        .flatMapLatest { chat -> c.db.tags().library(chat) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     fun syncFolderName(): String? = prefs.syncFolder?.let { Uri.parse(it) }?.let { uri ->
         Uri.decode(uri.lastPathSegment ?: return@let null).substringAfter(':').ifBlank { "Internal storage" }
     }
@@ -525,7 +540,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray? = c.db.tracks().miniThumb(chatId, messageId)
     suspend fun coverPath(chatId: Long, messageId: Long): String? = telegram.coverPath(chatId, messageId)
 
-    fun refreshCacheSize() = viewModelScope.launch { _cacheBytes.value = telegram.cacheSizeBytes() }
+    fun refreshCacheSize() = viewModelScope.launch {
+        _cacheBytes.value = telegram.cacheSizeBytes()
+        // If the cache is over the limit, trim it now and show the new size.
+        if (_cacheBytes.value > prefs.cacheLimitMb.value.toLong() * 1024 * 1024) {
+            telegram.trimCache()
+            _cacheBytes.value = telegram.cacheSizeBytes()
+        }
+    }
 
     fun setCacheLimit(mb: Int) {
         prefs.setCacheLimitMb(mb)

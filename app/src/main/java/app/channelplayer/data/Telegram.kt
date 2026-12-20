@@ -258,8 +258,10 @@ class Telegram(
     }
 
     /**
-     * Keeps the streaming cache under the user's limit. TDLib removes the files that were used
-     * longest ago first. Files used in the last hour are never removed.
+     * Keeps the cache under the user's limit. TDLib removes the files that were used longest ago
+     * first. Every kind of file counts (songs, videos, photos, thumbnails); before, only songs and
+     * documents did, so videos and photos pushed the cache over the limit. Files used in the last
+     * five minutes are never removed.
      */
     suspend fun trimCache() {
         val limitBytes = prefs.cacheLimitMb.value.toLong() * 1024 * 1024
@@ -267,8 +269,8 @@ class Telegram(
             size = limitBytes,
             ttl = 10 * 365 * 24 * 3600,
             count = 1_000_000,
-            immunityDelay = 3600,
-            fileTypes = arrayOf(FileTypeAudio(), FileTypeDocument()),
+            immunityDelay = 300,
+            fileTypes = arrayOf(),
             chatIds = LongArray(0),
             excludeChatIds = LongArray(0),
             returnDeletedFileStatistics = false,

@@ -54,7 +54,8 @@ class FolderSync(
     private val telegram: Telegram,
     private val library: LibraryRepository,
 ) {
-    data class Status(val running: Boolean = false, val message: String = "", val stopping: Boolean = false)
+    /** [speed] is bytes per second over the last few seconds while files are moving. */
+    data class Status(val running: Boolean = false, val message: String = "", val stopping: Boolean = false, val speed: Long = 0)
 
     private val _status = MutableStateFlow(Status(message = prefs.syncLastResult))
     val status: StateFlow<Status> = _status
@@ -80,7 +81,34 @@ class FolderSync(
 
     private fun say(text: String) {
         if (stopRequested.get()) return
-        _status.value = Status(running = true, message = text)
+        _status.value = Status(running = true, message = text, speed = speed)
+    }
+
+    // ---------- Speed ----------
+
+    /** TDLib file ids that this sync is moving right now. */
+    private val ourFiles = java.util.concurrent.ConcurrentHashMap<Int, Long>()
+    private val movedBytes = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile private var speed = 0L
+
+    private fun startSpeedMeter(): kotlinx.coroutines.Job = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
+        launch {
+            telegram.client.fileUpdates.collect { u ->
+                val f = u.file
+                val last = ourFiles[f.id] ?: return@collect
+                val now = maxOf(f.remote.uploadedSize, f.local.downloadedSize)
+                if (now > last) { movedBytes.addAndGet(now - last); ourFiles[f.id] = now }
+            }
+        }
+        var smoothed = 0.0
+        while (true) {
+            kotlinx.coroutines.delay(1_000)
+            val b = movedBytes.getAndSet(0)
+            smoothed = if (smoothed == 0.0) b.toDouble() else smoothed * 0.6 + b * 0.4
+            speed = smoothed.toLong()
+            val s = _status.value
+            if (s.running) _status.value = s.copy(speed = speed)
+        }
     }
 
     /** Runs one sync pass. Returns false if it should be retried later (for example no Wi-Fi). */
@@ -110,6 +138,17 @@ class FolderSync(
     private val notes = ArrayList<String>()
 
     private suspend fun runLocked(manual: Boolean): Boolean {
+        val meter = startSpeedMeter()
+        try {
+            return runSteps(manual)
+        } finally {
+            meter.cancel()
+            ourFiles.clear()
+            speed = 0
+        }
+    }
+
+    private suspend fun runSteps(manual: Boolean): Boolean {
         stopRequested.set(false)
         removedPosts = 0
         removedFiles = 0
@@ -117,7 +156,7 @@ class FolderSync(
         if (prefs.syncPaused) return true.also { finish("Paused. Tap Resume to continue.") }
         val folder = prefs.syncFolder?.let(Uri::parse) ?: return true.also { finish("Choose a folder first.") }
         val chatId = prefs.syncChat.takeIf { it != 0L } ?: return true.also { finish("Choose a channel first.") }
-        if (!hasFolderAccess(folder)) return true.also { finish("The app lost access to the folder. Choose it again in Settings.") }
+        if (!hasFolderAccess(folder)) return true.also { finish("The app lost access to the folder. Choose it again in Sync → Sync settings.") }
 
         say("Waiting for Telegram…")
         withTimeoutOrNull(60_000) { library.waitUntilSignedIn() } ?: return false.also { finish("Not signed in to Telegram.") }
@@ -234,6 +273,9 @@ class FolderSync(
             }
         }
 
+        readMissingTags(folder, chatId, withContext(Dispatchers.IO) { listAudio(folder) })
+        if (stopRequested.get()) return true.also { finish(summary(uploaded, downloaded, failed) + " Paused. Tap Resume to continue.") }
+
         finish(summary(uploaded, downloaded, failed))
         return true
     }
@@ -290,7 +332,7 @@ class FolderSync(
         }
         if (removed.size > bigBatch(pairs.size) && !prefs.syncApprovePosts) {
             prefs.syncHeldPosts = removed.size
-            notes += "${removed.size} songs are gone from the folder. Confirm in Settings → Folder sync before their posts are deleted."
+            notes += "${removed.size} songs are gone from the folder. Confirm in Sync → Sync settings before their posts are deleted."
             return
         }
         prefs.syncApprovePosts = false
@@ -372,7 +414,7 @@ class FolderSync(
         if (removed.isEmpty()) { prefs.syncApproveFiles = false; return true }
         if (removed.size > bigBatch(pairs.size) && !prefs.syncApproveFiles) {
             prefs.syncHeldFiles = removed.size
-            notes += "${removed.size} posts are gone from the channel. Confirm in Settings → Folder sync before their songs are deleted from the phone."
+            notes += "${removed.size} posts are gone from the channel. Confirm in Sync → Sync settings before their songs are deleted from the phone."
             return true
         }
         prefs.syncApproveFiles = false
@@ -522,6 +564,7 @@ class FolderSync(
                     return@coroutineScope null
                 }
                 tempId = sent.result.id
+                (sent.result.content as? dev.g000sha256.tdl.dto.MessageAudio)?.audio?.audio?.id?.let { ourFiles[it] = 0L }
                 // Allow plenty of time for big files on slow Wi-Fi.
                 val timeout = 10 * 60_000L + f.size / 50_000 * 1_000
                 withTimeoutOrNull(timeout) { outcome.await() }.also { if (it == null) outcome.cancel() }
@@ -536,21 +579,53 @@ class FolderSync(
         }
     }
 
-    private data class Tags(val title: String, val artist: String, val durationSec: Int)
+    private data class Tags(
+        val title: String, val artist: String, val durationSec: Int,
+        val album: String = "", val genre: String = "", val year: String = "",
+    )
 
-    private fun readTags(file: File): Tags {
+    private fun readTags(file: File): Tags = readTags { it.setDataSource(file.absolutePath) }
+
+    private fun readTags(uri: Uri): Tags = readTags { it.setDataSource(context, uri) }
+
+    private fun readTags(open: (MediaMetadataRetriever) -> Unit): Tags {
         val r = MediaMetadataRetriever()
         return try {
-            r.setDataSource(file.absolutePath)
+            open(r)
             Tags(
                 title = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty(),
                 artist = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty(),
                 durationSec = ((r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000).toInt(),
+                album = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty().trim(),
+                genre = cleanGenre(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE).orEmpty()),
+                year = (r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR) ?: r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE))
+                    ?.let { Regex("(19|20)\\d\\d").find(it)?.value }.orEmpty(),
             )
         } catch (_: Exception) {
             Tags("", "", 0)
         } finally {
             r.release()
+        }
+    }
+
+    /** ID3 genres can be stored as "(17)" or "17"; turn the common ones into names. */
+    private fun cleanGenre(g: String): String {
+        val t = g.trim()
+        val n = Regex("^\\(?(\\d{1,3})\\)?$").find(t)?.groupValues?.get(1)?.toIntOrNull() ?: return t
+        return ID3_GENRES.getOrNull(n) ?: t
+    }
+
+    /** Reads album, genre and year from the phone's copies of synced songs that don't have them yet. */
+    private suspend fun readMissingTags(tree: Uri, chatId: Long, local: List<LocalFile>) {
+        val tagged = db.tags().taggedIds(chatId).toHashSet()
+        val byPath = local.associateBy { it.path }
+        val todo = db.sync().forChat(chatId).filter { it.messageId !in tagged && it.path in byPath }
+        for ((i, pair) in todo.withIndex()) {
+            if (stopRequested.get()) return
+            if (i % 25 == 0) say("Reading album and genre tags: $i of ${todo.size}")
+            val f = byPath[pair.path] ?: continue
+            val t = withContext(Dispatchers.IO) { readTags(f.uri) }
+            db.tags().upsert(TagEntity(chatId, pair.messageId, t.album, t.genre, t.year))
         }
     }
 
@@ -584,6 +659,7 @@ class FolderSync(
     private suspend fun download(tree: Uri, t: TrackEntity, name: String): String? {
         return try {
             val file = telegram.audioFile(t.chatId, t.messageId)
+            ourFiles[file.id] = file.local.downloadedSize
             val path = telegram.fetchFile(file, 4, timeoutMs = 60 * 60_000L) ?: return null
             withContext(Dispatchers.IO) {
                 val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
@@ -609,5 +685,16 @@ class FolderSync(
         private const val MANUAL_CHECK_GAP = 10 * 60_000L
         val MUSIC_EXTENSIONS = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "alac", "aiff", "aif", "ape", "mka")
         val PLAYLIST_EXTENSIONS = setOf("m3u", "m3u8", "pls")
+        private val ID3_GENRES = listOf(
+            "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal", "New Age",
+            "Oldies", "Other", "Pop", "R&B", "Rap", "Reggae", "Rock", "Techno", "Industrial", "Alternative", "Ska",
+            "Death Metal", "Pranks", "Soundtrack", "Euro-Techno", "Ambient", "Trip-Hop", "Vocal", "Jazz+Funk", "Fusion",
+            "Trance", "Classical", "Instrumental", "Acid", "House", "Game", "Sound Clip", "Gospel", "Noise", "Alternative Rock",
+            "Bass", "Soul", "Punk", "Space", "Meditative", "Instrumental Pop", "Instrumental Rock", "Ethnic", "Gothic",
+            "Darkwave", "Techno-Industrial", "Electronic", "Pop-Folk", "Eurodance", "Dream", "Southern Rock", "Comedy",
+            "Cult", "Gangsta", "Top 40", "Christian Rap", "Pop/Funk", "Jungle", "Native American", "Cabaret", "New Wave",
+            "Psychedelic", "Rave", "Showtunes", "Trailer", "Lo-Fi", "Tribal", "Acid Punk", "Acid Jazz", "Polka", "Retro",
+            "Musical", "Rock & Roll", "Hard Rock",
+        )
     }
 }

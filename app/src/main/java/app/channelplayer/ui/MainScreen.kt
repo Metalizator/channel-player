@@ -87,11 +87,24 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.channelplayer.data.ChannelEntity
 import app.channelplayer.data.TrackRow
 import java.text.NumberFormat
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 
 @Composable
 fun MainScreen(vm: MainViewModel) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    // The app opens on Sync.
+    var tab by rememberSaveable { mutableIntStateOf(TAB_SYNC) }
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
     var photoViewerIndex by rememberSaveable { mutableIntStateOf(-1) }
     val now by vm.player.state.collectAsStateWithLifecycle()
@@ -156,43 +169,119 @@ fun MainScreen(vm: MainViewModel) {
         return
     }
 
-    Scaffold(
-        bottomBar = {
-            Column {
-                // Long-press the mini player (or the mini video) to find what's playing in its list.
-                val findInList = {
-                    val id = now.mediaId
-                    if (id != null) {
-                        if (now.isVideo) vm.player.showInList.value = id
-                        else { tab = 0; revealTrack = true }
-                    }
+    val drawer = rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val activity = context as? android.app.Activity
+    fun go(t: Int) { tab = t; scope.launch { drawer.close() } }
+    BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
+
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        // Opened with ☰; swiping only closes it, so sideways swipes in lists and the player keep working.
+        gesturesEnabled = drawer.isOpen,
+        drawerContent = {
+            ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant) {
+                DrawerHeader()
+                val speed by vm.syncStatus.collectAsStateWithLifecycle()
+                DrawerItem("Sync", Icons.Default.Sync, tab == TAB_SYNC, badge = if (speed.running) formatSpeed(speed.speed) else null) { go(TAB_SYNC) }
+                DrawerItem("Music", Icons.Default.LibraryMusic, tab == 0) { go(0) }
+                DrawerItem("Videos", Icons.Default.Movie, tab == 3) { go(3) }
+                DrawerItem("Photos", Icons.Default.Image, tab == 4) { go(4) }
+                DrawerItem("Playlists", Icons.AutoMirrored.Filled.PlaylistPlay, false) { vm.openPlaylistMenu.value = true; go(0) }
+                DrawerItem("Channels", Icons.Default.Tag, tab == 1) { go(1) }
+                DrawerItem("Settings", Icons.Default.Settings, tab == 2) { go(2) }
+                androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                if (vm.prefs.appLock) DrawerItem("Lock now", Icons.Default.Lock, false) {
+                    scope.launch { drawer.close() }
+                    activity?.let { AppLock.lockNow(it) }
                 }
-                MiniVideo(vm, onFind = findInList)
-                if (now.mediaId != null) MiniPlayer(vm, onOpen = {
-                    if (now.isVideo) context.startActivity(android.content.Intent(context, VideoActivity::class.java))
-                    else nowPlayingOpen = true
-                }, onFind = findInList)
-                NavigationBar {
-                    NavigationBarItem(tab == 0, { tab = 0 }, { Icon(Icons.Default.LibraryMusic, null) }, label = { Text("Music") })
-                    NavigationBarItem(tab == 3, { tab = 3 }, { Icon(Icons.Default.Movie, null) }, label = { Text("Videos") })
-                    NavigationBarItem(tab == 4, { tab = 4 }, { Icon(Icons.Default.Image, null) }, label = { Text("Photos") })
-                    NavigationBarItem(tab == 1, { tab = 1 }, { Icon(Icons.AutoMirrored.Filled.QueueMusic, null) }, label = { Text("Channels") })
-                    NavigationBarItem(tab == 2, { tab = 2 }, { Icon(Icons.Default.Settings, null) }, label = { Text("Settings") })
-                }
+                DrawerItem("Exit", Icons.Default.PowerSettingsNew, false) { activity?.let { vm.exitApp(it) } }
             }
         },
-    ) { padding ->
-        Column(Modifier.padding(padding)) {
-            UpdateBanner(vm)
-            when (tab) {
-                0 -> LibraryScreen(vm, libraryListState, onGoToChannels = { tab = 1 })
-                1 -> ChannelsScreen(vm)
-                3 -> VideosScreen(vm, videosGridState)
-                4 -> PhotosScreen(vm, photosGridState, onOpen = { photoViewerIndex = it })
-                else -> SettingsScreen(vm)
+    ) {
+        Scaffold(
+            topBar = {
+                Row(
+                    Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = { scope.launch { drawer.open() } }) {
+                        Icon(Icons.Default.Menu, "Menu", tint = MaterialTheme.colorScheme.primary)
+                    }
+                    Text(
+                        when (tab) { TAB_SYNC -> "Sync"; 0 -> "Music"; 1 -> "Channels"; 3 -> "Videos"; 4 -> "Photos"; else -> "Settings" },
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            shadow = androidx.compose.ui.graphics.Shadow(MaterialTheme.colorScheme.primary, blurRadius = 18f),
+                        ),
+                    )
+                }
+            },
+            bottomBar = {
+                Column(Modifier.navigationBarsPadding()) {
+                    // Long-press the mini player (or the mini video) to find what's playing in its list.
+                    val findInList = {
+                        val id = now.mediaId
+                        if (id != null) {
+                            if (now.isVideo) vm.player.showInList.value = id
+                            else { tab = 0; revealTrack = true }
+                        }
+                    }
+                    MiniVideo(vm, onFind = findInList)
+                    if (now.mediaId != null) MiniPlayer(vm, onOpen = {
+                        if (now.isVideo) context.startActivity(android.content.Intent(context, VideoActivity::class.java))
+                        else nowPlayingOpen = true
+                    }, onFind = findInList)
+                }
+            },
+        ) { padding ->
+            Column(Modifier.padding(padding)) {
+                UpdateBanner(vm)
+                when (tab) {
+                    TAB_SYNC -> SyncScreen(vm)
+                    0 -> LibraryScreen(vm, libraryListState, onGoToChannels = { tab = 1 })
+                    1 -> ChannelsScreen(vm)
+                    3 -> VideosScreen(vm, videosGridState)
+                    4 -> PhotosScreen(vm, photosGridState, onOpen = { photoViewerIndex = it })
+                    else -> SettingsScreen(vm)
+                }
             }
         }
     }
+}
+
+private const val TAB_SYNC = 5
+
+@Composable
+private fun DrawerHeader() {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(
+                androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), MaterialTheme.colorScheme.secondary.copy(alpha = 0.55f)),
+                ),
+            )
+            .statusBarsPadding()
+            .padding(20.dp),
+    ) {
+        Icon(Icons.Default.MusicNote, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(8.dp))
+        Text("TG Media Player", style = MaterialTheme.typography.titleLarge)
+        Text("by Metalizator", style = MaterialTheme.typography.bodyMedium)
+    }
+    Spacer(Modifier.height(8.dp))
+}
+
+@Composable
+private fun DrawerItem(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, selected: Boolean, badge: String? = null, onClick: () -> Unit) {
+    NavigationDrawerItem(
+        label = { Text(label) },
+        icon = { Icon(icon, null) },
+        selected = selected,
+        onClick = onClick,
+        badge = badge?.let { { Text(it, style = MaterialTheme.typography.labelSmall) } },
+        modifier = Modifier.padding(horizontal = 12.dp),
+    )
 }
 
 @Composable
@@ -209,6 +298,8 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
     val playlist by vm.playlist.collectAsStateWithLifecycle()
     val playlists by vm.playlists.collectAsStateWithLifecycle()
     var playlistMenu by remember { mutableStateOf(false) }
+    val openMenu by vm.openPlaylistMenu.collectAsStateWithLifecycle()
+    LaunchedEffect(openMenu) { if (openMenu) { playlistMenu = true; vm.openPlaylistMenu.value = false } }
     val pinned by vm.pinnedPlaylists.collectAsStateWithLifecycle()
     var nameDialog by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -239,7 +330,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
         Surface(tonalElevation = 0.dp) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text("Music", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.weight(1f))
                     Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Box {
                         IconButton(onClick = { playlistMenu = true }) { Icon(Icons.AutoMirrored.Filled.PlaylistPlay, "Playlists") }
@@ -280,18 +371,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (channels.size > 1 && playlist == null) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item { FilterChip(filter == 0L, { vm.channelFilter.value = 0 }, { Text("All · ${fmt.format(total)}") }) }
-                        items(channels, key = { it.chatId }) { ch ->
-                            FilterChip(
-                                filter == ch.chatId,
-                                { vm.channelFilter.value = ch.chatId },
-                                { Text("${ch.title} · ${fmt.format(ch.trackCount)}", maxLines = 1) },
-                            )
-                        }
-                    }
-                }
+                if (playlist == null) ChannelDropdown(vm, channels.associate { it.chatId to it.trackCount }, total)
             }
         }
     Box(Modifier.fillMaxSize()) {
@@ -301,7 +381,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
             if (channels.isEmpty()) {
                 item {
                     Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("No channels yet. Pick the channels that hold your music.")
+                        Text("No channels yet. Add the channels you want to play from.")
                         Spacer(Modifier.height(12.dp))
                         androidx.compose.material3.Button(onClick = onGoToChannels) { Text("Choose channels") }
                     }

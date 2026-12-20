@@ -362,6 +362,48 @@ interface SyncDao {
     suspend fun setGone(paths: List<String>, gone: Boolean)
 }
 
+/** Album, genre and year read from a file's own tags (Telegram only keeps title and artist). */
+@Entity(tableName = "track_tags", primaryKeys = ["chatId", "messageId"])
+data class TagEntity(
+    val chatId: Long,
+    val messageId: Long,
+    val album: String,
+    val genre: String,
+    val year: String,
+)
+
+/** A track with its tags, for the Sync section's filters. */
+data class TaggedTrack(
+    val chatId: Long,
+    val messageId: Long,
+    val title: String,
+    val artist: String,
+    val fileName: String,
+    val durationSec: Int,
+    val date: Int,
+    val album: String?,
+    val genre: String?,
+    val year: String?,
+) {
+    fun toRow() = TrackRow(chatId, messageId, title, artist, fileName, durationSec, date)
+}
+
+@Dao
+interface TagDao {
+    @Upsert
+    suspend fun upsert(tag: TagEntity)
+
+    @Query("SELECT messageId FROM track_tags WHERE chatId = :chatId")
+    suspend fun taggedIds(chatId: Long): List<Long>
+
+    @Query(
+        "SELECT t.chatId, t.messageId, t.title, t.artist, t.fileName, t.durationSec, t.date, g.album, g.genre, g.year " +
+            "FROM tracks t LEFT JOIN track_tags g ON g.chatId = t.chatId AND g.messageId = t.messageId " +
+            "WHERE t.chatId = :chatId ORDER BY t.date DESC, t.messageId DESC"
+    )
+    fun library(chatId: Long): Flow<List<TaggedTrack>>
+}
+
 /** A playlist brought in from Poweramp or an M3U file. [keys] are the matched track keys, one per line, in order. */
 @Entity(tableName = "playlists", primaryKeys = ["name"])
 data class PlaylistEntity(
@@ -403,9 +445,9 @@ interface PlaylistDao {
 @Database(
     entities = [
         TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class, PhotoEntity::class,
-        SyncEntity::class, PlaylistEntity::class,
+        SyncEntity::class, PlaylistEntity::class, TagEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -416,6 +458,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun photos(): PhotoDao
     abstract fun sync(): SyncDao
     abstract fun playlists(): PlaylistDao
+    abstract fun tags(): TagDao
 
     companion object {
         /** Adds the videos table. Channels that finished scanning continue with the new video phase. */
@@ -487,9 +530,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Album, genre and year from the files' own tags. */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `track_tags` (`chatId` INTEGER NOT NULL, `messageId` INTEGER NOT NULL, " +
+                        "`album` TEXT NOT NULL, `genre` TEXT NOT NULL, `year` TEXT NOT NULL, PRIMARY KEY(`chatId`, `messageId`))"
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
     }
 }

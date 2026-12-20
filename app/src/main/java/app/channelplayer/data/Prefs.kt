@@ -183,5 +183,25 @@ class Prefs(context: Context) {
         _pinnedPlaylists.value = value
     }
 
+    private val _theme = MutableStateFlow(sp.getInt("theme", 0))
+    /** Which neon theme the app uses (see NeonTheme). */
+    val theme: StateFlow<Int> = _theme
+
+    fun setTheme(id: Int) {
+        sp.edit().putInt("theme", id).apply()
+        _theme.value = id
+    }
+
+    private val _aliases = MutableStateFlow(
+        sp.all.filterKeys { it.startsWith("alias_") }.mapNotNull { (k, v) -> k.removePrefix("alias_").toLongOrNull()?.let { it to (v as? String).orEmpty() } }.toMap()
+    )
+    /** Your own display names for channels, by chat id. */
+    val aliases: StateFlow<Map<Long, String>> = _aliases
+
+    fun setAlias(chatId: Long, name: String?) {
+        if (name.isNullOrBlank()) sp.edit().remove("alias_$chatId").apply() else sp.edit().putString("alias_$chatId", name.trim()).apply()
+        _aliases.value = if (name.isNullOrBlank()) _aliases.value - chatId else _aliases.value + (chatId to name.trim())
+    }
+
     fun clear() = sp.edit().clear().commit()
 }

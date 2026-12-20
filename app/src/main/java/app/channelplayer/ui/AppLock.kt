@@ -50,6 +50,12 @@ object AppLock {
     @Volatile var authenticating = false
     private var leftAt = 0L
 
+    /** Locks right away and shows the lock screen. */
+    fun lockNow(activity: android.app.Activity) {
+        unlocked = false
+        activity.startActivity(Intent(activity, LockActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    }
+
     /** Whether this phone has a fingerprint, face or screen lock that can be used. */
     fun available(context: Context): Boolean =
         BiometricManager.from(context).canAuthenticate(AUTHENTICATORS) == BiometricManager.BIOMETRIC_SUCCESS

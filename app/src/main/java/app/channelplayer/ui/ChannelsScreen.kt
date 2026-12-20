@@ -59,12 +59,9 @@ fun ChannelsScreen(vm: MainViewModel) {
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Channels", style = MaterialTheme.typography.headlineMedium, modifier = Modifier.weight(1f))
-                Button(onClick = { picking = true }) {
-                    Icon(Icons.Default.Add, null)
-                    Text("Add")
-                }
+            Button(onClick = { picking = true }, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Icon(Icons.Default.Add, null)
+                Text("Add channels")
             }
             scanError?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
@@ -73,7 +70,7 @@ fun ChannelsScreen(vm: MainViewModel) {
         if (channels.isEmpty()) {
             item {
                 Text(
-                    "Add the channels or groups where your music is posted. The app reads each one's full history once, " +
+                    "Add the channels or groups whose songs, videos and photos you want here. The app reads each one's full history once, " +
                         "from the first post to the newest, and keeps it up to date after that.",
                     modifier = Modifier.padding(16.dp),
                 )
@@ -87,22 +84,33 @@ fun ChannelsScreen(vm: MainViewModel) {
 private fun ChannelRow(vm: MainViewModel, ch: ChannelEntity) {
     var menu by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
+    if (renaming) PlaylistNameDialog("Show name as", vm.channelName(ch), "Save", allowEmpty = true) { n ->
+        renaming = false
+        // An empty name goes back to the channel's own name.
+        if (n != null) vm.prefs.setAlias(ch.chatId, n)
+    }
     Column {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(ch.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(vm.channelName(ch), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                val fmt = NumberFormat.getInstance()
+                val videos = vm.videoCounts.collectAsStateWithLifecycle().value[ch.chatId] ?: 0
+                val photos = vm.photoCounts.collectAsStateWithLifecycle().value[ch.chatId] ?: 0
                 Text(
-                    "${NumberFormat.getInstance().format(ch.trackCount)} tracks" + if (ch.scanComplete) " · up to date" else " · scanning…",
+                    listOfNotNull(
+                        if (ch.trackCount > 0) "${fmt.format(ch.trackCount)} songs" else null,
+                        if (videos > 0) "${fmt.format(videos)} videos" else null,
+                        if (photos > 0) "${fmt.format(photos)} photos" else null,
+                    ).ifEmpty { listOf("Nothing yet") }.joinToString(" · ") + if (ch.scanComplete) "" else " · scanning…",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(onClick = { vm.shuffleAll(ch.chatId) }, enabled = ch.trackCount > 0) {
-                Icon(Icons.Default.Shuffle, "Shuffle this channel")
-            }
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Show name as…") }, onClick = { menu = false; renaming = true })
                     DropdownMenuItem(text = { Text("Scan again from the start") }, onClick = { menu = false; vm.rescan(ch.chatId) })
                     DropdownMenuItem(text = { Text("Remove from library") }, onClick = { menu = false; confirmRemove = true })
                 }

@@ -82,6 +82,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.channelplayer.data.PhotoRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.DateFormat
 import java.text.NumberFormat
@@ -106,7 +107,7 @@ fun PhotosScreen(vm: MainViewModel, gridState: LazyGridState, onOpen: (Int) -> U
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.Bottom) {
-                Text("Photos", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
+                Spacer(Modifier.weight(1f))
                 Text(countText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 ViewModeButton(mode) { mode = it; vm.prefs.setViewMode("photos", it) }
             }
@@ -121,14 +122,7 @@ fun PhotosScreen(vm: MainViewModel, gridState: LazyGridState, onOpen: (Int) -> U
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (channels.size > 1) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { FilterChip(filter == 0L, { vm.channelFilter.value = 0 }, { Text("All · ${fmt.format(counts.values.sum())}") }) }
-                    items(channels, key = { it.chatId }) { ch ->
-                        FilterChip(filter == ch.chatId, { vm.channelFilter.value = ch.chatId }, { Text("${ch.title} · ${fmt.format(counts[ch.chatId] ?: 0)}", maxLines = 1) })
-                    }
-                }
-            }
+            ChannelDropdown(vm, counts, counts.values.sum())
         }
         Box(Modifier.fillMaxSize()) {
             LazyVerticalGrid(
@@ -332,6 +326,7 @@ private fun ZoomablePhoto(vm: MainViewModel, p: PhotoRow, rotation: Int, onTap: 
     }
 
     var scale by remember(p.key) { mutableFloatStateOf(1f) }
+    val zoomScope = androidx.compose.runtime.rememberCoroutineScope()
     var offset by remember(p.key) { mutableStateOf(Offset.Zero) }
 
     Box(
@@ -341,12 +336,26 @@ private fun ZoomablePhoto(vm: MainViewModel, p: PhotoRow, rotation: Int, onTap: 
                 detectTapGestures(
                     onTap = { onTap() },
                     onDoubleTap = { tap ->
+                        // Glide to the new zoom instead of jumping.
+                        val fromScale = scale
+                        val fromOffset = offset
+                        val toScale: Float
+                        val toOffset: Offset
                         if (scale > 1f) {
-                            scale = 1f; offset = Offset.Zero
+                            toScale = 1f; toOffset = Offset.Zero
                         } else {
-                            scale = 2.5f
+                            toScale = 2.5f
                             val center = Offset(size.width / 2f, size.height / 2f)
-                            offset = (center - tap) * 1.5f
+                            toOffset = (center - tap) * 1.5f
+                        }
+                        zoomScope.launch {
+                            androidx.compose.animation.core.animate(
+                                0f, 1f,
+                                animationSpec = androidx.compose.animation.core.tween(260, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                            ) { f, _ ->
+                                scale = fromScale + (toScale - fromScale) * f
+                                offset = fromOffset + (toOffset - fromOffset) * f
+                            }
                         }
                     },
                 )

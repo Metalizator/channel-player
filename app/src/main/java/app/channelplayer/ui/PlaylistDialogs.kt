@@ -61,7 +61,7 @@ fun AddToPlaylistDialog(vm: MainViewModel) {
 
 /** Asks for a name; used for New playlist and Rename. */
 @Composable
-fun PlaylistNameDialog(title: String, initial: String, confirm: String, onDone: (String?) -> Unit) {
+fun PlaylistNameDialog(title: String, initial: String, confirm: String, allowEmpty: Boolean = false, onDone: (String?) -> Unit) {
     var name by remember { mutableStateOf(initial) }
     AlertDialog(
         onDismissRequest = { onDone(null) },
@@ -71,7 +71,7 @@ fun PlaylistNameDialog(title: String, initial: String, confirm: String, onDone: 
                 OutlinedTextField(name, { name = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { TextButton(onClick = { onDone(name) }, enabled = name.isNotBlank()) { Text(confirm) } },
+        confirmButton = { TextButton(onClick = { onDone(name) }, enabled = allowEmpty || name.isNotBlank()) { Text(confirm) } },
         dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel") } },
     )
 }
