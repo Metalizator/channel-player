@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
@@ -51,6 +52,8 @@ fun ChannelsScreen(vm: MainViewModel) {
     val channels by vm.channels.collectAsStateWithLifecycle()
     val scanError by vm.scanError.collectAsStateWithLifecycle()
     var picking by rememberSaveable { mutableStateOf(false) }
+    var byLink by rememberSaveable { mutableStateOf(false) }
+    if (byLink) AddByLinkDialog(vm) { byLink = false }
 
     if (picking) {
         ChatPicker(vm, selected = channels.map { it.chatId }.toSet(), onDone = { picking = false })
@@ -59,9 +62,13 @@ fun ChannelsScreen(vm: MainViewModel) {
 
     LazyColumn(Modifier.fillMaxSize()) {
         item {
-            Button(onClick = { picking = true }, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Button(onClick = { picking = true }, modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp)) {
                 Icon(Icons.Default.Add, null)
-                Text("Add channels")
+                Text("Add from my chats")
+            }
+            androidx.compose.material3.OutlinedButton(onClick = { byLink = true }, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+                Icon(Icons.Default.Link, null)
+                Text("Add by link or @name")
             }
             scanError?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
@@ -110,6 +117,7 @@ private fun ChannelRow(vm: MainViewModel, ch: ChannelEntity) {
             Box {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Pinned posts") }, onClick = { menu = false; vm.pinnedFor.value = ch.chatId })
                     DropdownMenuItem(text = { Text("Show name as…") }, onClick = { menu = false; renaming = true })
                     DropdownMenuItem(text = { Text("Scan again from the start") }, onClick = { menu = false; vm.rescan(ch.chatId) })
                     DropdownMenuItem(text = { Text("Remove from library") }, onClick = { menu = false; confirmRemove = true })

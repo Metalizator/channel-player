@@ -51,6 +51,12 @@ sealed interface AuthState {
 
 data class ChatSummary(val id: Long, val title: String, val isChannel: Boolean)
 
+/** A chat found from a link. If [needsJoin], adding it joins it first (private invite links). */
+data class LinkedChat(val chat: ChatSummary, val needsJoin: Boolean, val memberCount: Int = 0)
+
+data class PostLink(val label: String, val url: String)
+data class PinnedPost(val messageId: Long, val text: String, val links: List<PostLink>)
+
 class TelegramException(val code: Int, message: String) : IOException(message)
 
 /** Returns the value or throws, waiting and retrying automatically when Telegram asks us to slow down. */
@@ -205,6 +211,92 @@ class Telegram(
     /** The chat id of a public channel or group by its @username, or null if it can't be found. */
     suspend fun publicChatId(username: String): Long? =
         (client.searchPublicChat(username) as? TdlResult.Success)?.result?.id
+
+    /**
+     * Finds a channel or group from a link or @username so it can be added.
+     * Public ones (t.me/name, @name) are found without joining. Private invite links
+     * (t.me/+…, t.me/joinchat/…) show the chat's name first; [join] then joins it.
+     */
+    suspend fun chatByLink(text: String, join: Boolean): LinkedChat {
+        val q = text.trim()
+        val invite = Regex("""(?:t|telegram)\.me/(?:\+|joinchat/)([A-Za-z0-9_-]+)""").find(q)?.groupValues?.get(1)
+            ?: Regex("""tg://join\?invite=([A-Za-z0-9_-]+)""").find(q)?.groupValues?.get(1)
+        if (invite != null) {
+            val link = "https://t.me/+$invite"
+            val info = when (val r = client.checkChatInviteLink(link)) {
+                is TdlResult.Success -> r.result
+                is TdlResult.Failure -> throw IOException(friendlyLinkError(r.message))
+            }
+            if (info.chatId != 0L) {
+                summaryOf(info.chatId)?.let { return LinkedChat(it, needsJoin = false) }
+            }
+            val preview = ChatSummary(info.chatId, info.title, info.type is dev.g000sha256.tdl.dto.InviteLinkChatTypeChannel)
+            if (!join) return LinkedChat(preview, needsJoin = true, memberCount = info.memberCount)
+            val chatId = when (val r = client.joinChatByInviteLink(link)) {
+                is TdlResult.Success -> when (val j = r.result) {
+                    is dev.g000sha256.tdl.dto.ChatJoinResultSuccess -> j.chatId
+                    is dev.g000sha256.tdl.dto.ChatJoinResultRequestSent ->
+                        throw IOException("A join request was sent. Add the channel once an admin accepts it.")
+                    else -> throw IOException("Telegram didn't let this account join.")
+                }
+                is TdlResult.Failure -> throw IOException(friendlyLinkError(r.message))
+            }
+            return LinkedChat(summaryOf(chatId) ?: throw IOException("Joined, but the channel couldn't be opened."), needsJoin = false)
+        }
+        val name = Regex("""(?:t|telegram)\.me/([A-Za-z0-9_]{4,})""").find(q)?.groupValues?.get(1)
+            ?: Regex("""tg://resolve\?domain=([A-Za-z0-9_]+)""").find(q)?.groupValues?.get(1)
+            ?: q.removePrefix("@").takeIf { Regex("[A-Za-z0-9_]{4,}").matches(it) }
+            ?: throw IOException("That isn't a channel link or @username.")
+        val chat = when (val r = client.searchPublicChat(name)) {
+            is TdlResult.Success -> r.result
+            is TdlResult.Failure -> throw IOException(friendlyLinkError(r.message))
+        }
+        val summary = chat.toSummary() ?: throw IOException("@$name is a person or a bot, not a channel or group.")
+        return LinkedChat(summary, needsJoin = false)
+    }
+
+    private suspend fun summaryOf(chatId: Long): ChatSummary? =
+        (client.getChat(chatId) as? TdlResult.Success)?.result?.toSummary()
+
+    private fun friendlyLinkError(message: String): String = when {
+        message.contains("USERNAME_NOT_OCCUPIED", true) || message.contains("USERNAME_INVALID", true) -> "No channel has that name."
+        message.contains("INVITE_HASH_EXPIRED", true) || message.contains("INVITE_HASH_INVALID", true) -> "That invite link has expired or isn't valid."
+        message.contains("CHANNELS_TOO_MUCH", true) -> "This account is in too many channels to join another."
+        else -> message
+    }
+
+    /** The pinned posts of a chat, newest first, with the links in each. */
+    suspend fun pinnedPosts(chatId: Long): List<PinnedPost> {
+        client.openChat(chatId)
+        val r = client.searchChatMessages(
+            chatId = chatId, query = "", fromMessageId = 0, offset = 0, limit = 100,
+            filter = dev.g000sha256.tdl.dto.SearchMessagesFilterPinned(),
+        )
+        val messages = when (r) {
+            is TdlResult.Success -> r.result.messages.toList()
+            is TdlResult.Failure -> throw IOException(r.message)
+        }
+        return messages.mapNotNull { m ->
+            val text: dev.g000sha256.tdl.dto.FormattedText = when (val c = m.content) {
+                is dev.g000sha256.tdl.dto.MessageText -> c.text
+                is MessagePhoto -> c.caption
+                is MessageVideo -> c.caption
+                is MessageAudio -> c.caption
+                is MessageDocument -> c.caption
+                else -> return@mapNotNull null
+            }
+            val links = text.entities.mapNotNull { e ->
+                val label = runCatching { text.text.substring(e.offset, e.offset + e.length) }.getOrNull()?.trim() ?: return@mapNotNull null
+                when (val t = e.type) {
+                    is dev.g000sha256.tdl.dto.TextEntityTypeTextUrl -> PostLink(label.ifBlank { t.url }, t.url)
+                    is dev.g000sha256.tdl.dto.TextEntityTypeUrl -> PostLink(label, if (label.contains("://")) label else "https://$label")
+                    is dev.g000sha256.tdl.dto.TextEntityTypeMention -> PostLink(label, "https://t.me/" + label.removePrefix("@"))
+                    else -> null
+                }
+            }
+            PinnedPost(m.id, text.text, links)
+        }
+    }
 
     suspend fun photoPath(chatId: Long, messageId: Long, full: Boolean): String? {
         val message = (client.getMessage(chatId, messageId) as? TdlResult.Success)?.result ?: return null

@@ -322,6 +322,75 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun addChannel(chat: ChatSummary) = viewModelScope.launch { library.addChannel(chat) }
+    /** Result of looking up a channel link: the chat found, or an error to show. */
+    val linkedChat = MutableStateFlow<app.channelplayer.data.LinkedChat?>(null)
+    val linkError = MutableStateFlow<String?>(null)
+    val linkBusy = MutableStateFlow(false)
+
+    /** Looks up a link or @username; [join] joins a private channel and adds it. */
+    fun findByLink(text: String, join: Boolean = false) = viewModelScope.launch {
+        linkBusy.value = true
+        linkError.value = null
+        try {
+            val found = telegram.chatByLink(text, join)
+            if (join || !found.needsJoin) linkedChat.value = found.copy(needsJoin = false) else linkedChat.value = found
+        } catch (e: Exception) {
+            linkedChat.value = null
+            linkError.value = e.message ?: "Couldn't find that channel."
+        } finally {
+            linkBusy.value = false
+        }
+    }
+
+    /** Set to a chat id to show that chat's pinned posts. */
+    val pinnedFor = MutableStateFlow<Long?>(null)
+    val pinned = MutableStateFlow<List<app.channelplayer.data.PinnedPost>?>(null)
+    val pinnedError = MutableStateFlow<String?>(null)
+
+    fun loadPinned(chatId: Long) = viewModelScope.launch {
+        pinned.value = null
+        pinnedError.value = null
+        try {
+            pinned.value = telegram.pinnedPosts(chatId)
+        } catch (e: Exception) {
+            pinned.value = emptyList()
+            pinnedError.value = e.message
+        }
+    }
+
+    /** The section a link opened in: 0 Music, 3 Videos, 4 Photos. MainScreen switches to it. */
+    val openTab = MutableStateFlow<Int?>(null)
+
+    /**
+     * Opens a link from a pinned post. A post with a song, video or photo opens in its section here;
+     * anything else (text posts, websites, other chats) opens in Telegram or the browser.
+     */
+    fun openLink(context: android.content.Context, url: String) = viewModelScope.launch {
+        val key = linkKey(url)
+        if (key != null) {
+            val (chat, msg) = key
+            val tab = when {
+                c.db.tracks().byKey(chat, msg).first().isNotEmpty() -> 0
+                c.db.videos().byKey(chat, msg).first().isNotEmpty() -> 3
+                c.db.photos().byKey(chat, msg).first().isNotEmpty() -> 4
+                else -> null
+            }
+            if (tab != null) {
+                channelFilter.value = 0
+                playlist.value = null
+                when (tab) { 0 -> query.value = url; 3 -> videoQuery.value = url; else -> photoQuery.value = url }
+                pinnedFor.value = null
+                openTab.value = tab
+                return@launch
+            }
+        }
+        try {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (e: Exception) {
+            toast.value = "No app can open this link"
+        }
+    }
+
     fun removeChannel(chatId: Long) = viewModelScope.launch {
         if (channelFilter.value == chatId) channelFilter.value = 0
         library.removeChannel(chatId)

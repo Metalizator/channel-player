@@ -95,6 +95,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -155,6 +156,11 @@ fun MainScreen(vm: MainViewModel) {
         revealTrack = false
     }
 
+    PinnedPostsDialog(vm)
+    val chList by vm.channels.collectAsStateWithLifecycle()
+    val linkTab by vm.openTab.collectAsStateWithLifecycle()
+    LaunchedEffect(linkTab) { linkTab?.let { tab = it; vm.openTab.value = null } }
+
     val showVideoInList by vm.player.showInList.collectAsStateWithLifecycle()
     LaunchedEffect(showVideoInList) { if (showVideoInList != null) tab = 3 }
 
@@ -188,6 +194,13 @@ fun MainScreen(vm: MainViewModel) {
                 DrawerItem("Videos", Icons.Default.Movie, tab == 3) { go(3) }
                 DrawerItem("Photos", Icons.Default.Image, tab == 4) { go(4) }
                 DrawerItem("Playlists", Icons.AutoMirrored.Filled.PlaylistPlay, false) { vm.openPlaylistMenu.value = true; go(0) }
+                DrawerItem("Pinned posts", Icons.Default.PushPin, false) {
+                    chList.let { list ->
+                        val pick = list.firstOrNull { it.chatId == vm.channelFilter.value } ?: list.firstOrNull()
+                        if (pick != null) vm.pinnedFor.value = pick.chatId else vm.toast.value = "Add a channel first"
+                    }
+                    scope.launch { drawer.close() }
+                }
                 DrawerItem("Channels", Icons.Default.Tag, tab == 1) { go(1) }
                 DrawerItem("Settings", Icons.Default.Settings, tab == 2) { go(2) }
                 androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 8.dp))
