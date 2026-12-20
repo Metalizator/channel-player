@@ -360,6 +360,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setSyncDownloadMode(mode: Int) { prefs.syncDownloadMode = mode; syncSettingsChanged.value++ }
 
+    /** Turning a deletion direction on starts from what exists now, so earlier deletions are left alone. */
+    fun setSyncDeletePosts(on: Boolean) {
+        if (on && !prefs.syncDeletePosts) prefs.syncDeletePostsBaseline = true
+        prefs.syncDeletePosts = on
+        if (!on) { prefs.syncHeldPosts = 0; prefs.syncApprovePosts = false }
+        syncSettingsChanged.value++
+    }
+
+    fun setSyncDeleteFiles(on: Boolean) {
+        if (on && !prefs.syncDeleteFiles) prefs.syncDeleteFilesBaseline = true
+        prefs.syncDeleteFiles = on
+        if (!on) { prefs.syncHeldFiles = 0; prefs.syncApproveFiles = false }
+        syncSettingsChanged.value++
+    }
+
+    fun approveHeldPosts() {
+        prefs.syncApprovePosts = true
+        prefs.syncHeldPosts = 0
+        syncNow()
+        syncSettingsChanged.value++
+    }
+
+    fun approveHeldFiles() {
+        prefs.syncApproveFiles = true
+        prefs.syncHeldFiles = 0
+        syncNow()
+        syncSettingsChanged.value++
+    }
+
     fun pauseSync() { c.sync.pause(); syncSettingsChanged.value++ }
 
     fun resumeSync() {

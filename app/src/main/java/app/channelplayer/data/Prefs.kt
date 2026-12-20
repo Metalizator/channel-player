@@ -115,6 +115,50 @@ class Prefs(context: Context) {
         get() = sp.getString("sync_last_result", "") ?: ""
         set(value) = sp.edit().putString("sync_last_result", value).apply()
 
+    // ---------- Deletion sync (each direction opt-in, off by default) ----------
+
+    /** A song deleted from the phone folder also has its channel post deleted. */
+    var syncDeletePosts: Boolean
+        get() = sp.getBoolean("sync_delete_posts", false)
+        set(value) = sp.edit().putBoolean("sync_delete_posts", value).apply()
+
+    /** A post deleted in the channel also has its song deleted from the phone folder. */
+    var syncDeleteFiles: Boolean
+        get() = sp.getBoolean("sync_delete_files", false)
+        set(value) = sp.edit().putBoolean("sync_delete_files", value).apply()
+
+    /** Set when a direction is turned on: the next run only notes what is already missing, so older deletions are left alone. */
+    var syncDeletePostsBaseline: Boolean
+        get() = sp.getBoolean("sync_delete_posts_baseline", false)
+        set(value) = sp.edit().putBoolean("sync_delete_posts_baseline", value).apply()
+
+    var syncDeleteFilesBaseline: Boolean
+        get() = sp.getBoolean("sync_delete_files_baseline", false)
+        set(value) = sp.edit().putBoolean("sync_delete_files_baseline", value).apply()
+
+    /** When the whole channel was last re-checked for deleted posts (ms). */
+    var syncLastChannelCheck: Long
+        get() = sp.getLong("sync_last_channel_check", 0)
+        set(value) = sp.edit().putLong("sync_last_channel_check", value).apply()
+
+    /** How many deletions are on hold because a lot disappeared at once and need your OK (0 = none). */
+    var syncHeldPosts: Int
+        get() = sp.getInt("sync_held_posts", 0)
+        set(value) = sp.edit().putInt("sync_held_posts", value).apply()
+
+    var syncHeldFiles: Int
+        get() = sp.getInt("sync_held_files", 0)
+        set(value) = sp.edit().putInt("sync_held_files", value).apply()
+
+    /** You confirmed the held deletions; the next run goes ahead with them once. */
+    var syncApprovePosts: Boolean
+        get() = sp.getBoolean("sync_approve_posts", false)
+        set(value) = sp.edit().putBoolean("sync_approve_posts", value).apply()
+
+    var syncApproveFiles: Boolean
+        get() = sp.getBoolean("sync_approve_files", false)
+        set(value) = sp.edit().putBoolean("sync_approve_files", value).apply()
+
     /** Ask for fingerprint, face or the phone's PIN when the app opens. */
     var appLock: Boolean
         get() = sp.getBoolean("app_lock", false)

@@ -110,6 +110,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE chatId = :chatId")
     suspend fun allFor(chatId: Long): List<TrackEntity>
 
+    @Query("SELECT messageId FROM tracks WHERE chatId = :chatId")
+    suspend fun idsFor(chatId: Long): List<Long>
+
     @Query("SELECT chatId, messageId, fileName, title, artist FROM tracks")
     suspend fun names(): List<TrackName>
 
@@ -319,6 +322,8 @@ interface ChannelDao {
 /**
  * One file that folder sync has paired with a channel post, so it is never uploaded or downloaded twice.
  * [path] is the file's path inside the synced folder. [direction]: 0 uploaded, 1 downloaded, 2 already on both sides.
+ * [gone]: one side was already missing when deletion sync was turned on (or you chose to keep it), so the other side is
+ * left alone.
  */
 @Entity(tableName = "sync_map", primaryKeys = ["path"], indices = [Index(value = ["chatId", "messageId"])])
 data class SyncEntity(
@@ -328,6 +333,7 @@ data class SyncEntity(
     val sizeBytes: Long,
     val direction: Int,
     val time: Long,
+    @ColumnInfo(defaultValue = "0") val gone: Boolean = false,
 )
 
 /** Just enough of a track to match playlist entries and synced files by name. */
@@ -348,6 +354,12 @@ interface SyncDao {
 
     @Query("UPDATE sync_map SET messageId = :keep WHERE chatId = :chatId AND messageId = :old")
     suspend fun repoint(chatId: Long, old: Long, keep: Long)
+
+    @Query("DELETE FROM sync_map WHERE path IN (:paths)")
+    suspend fun delete(paths: List<String>)
+
+    @Query("UPDATE sync_map SET gone = :gone WHERE path IN (:paths)")
+    suspend fun setGone(paths: List<String>, gone: Boolean)
 }
 
 /** A playlist brought in from Poweramp or an M3U file. [keys] are the matched track keys, one per line, in order. */
@@ -393,7 +405,7 @@ interface PlaylistDao {
         TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class, PhotoEntity::class,
         SyncEntity::class, PlaylistEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -468,9 +480,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Lets folder sync remember files that were already missing when deletion sync was turned on. */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `sync_map` ADD COLUMN `gone` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build()
     }
 }
