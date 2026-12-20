@@ -25,9 +25,11 @@ import java.text.NumberFormat
 /** "Channel: All ▾" — picks which channel a list shows, with counts. Replaces the sideways-scrolling chips. */
 @Composable
 fun ChannelDropdown(vm: MainViewModel, counts: Map<Long, Int>, total: Int) {
-    val channels by vm.channels.collectAsStateWithLifecycle()
+    val all by vm.channels.collectAsStateWithLifecycle()
     val filter by vm.channelFilter.collectAsStateWithLifecycle()
-    if (channels.size < 2) return
+    // Only channels that have something in this section (plus the one picked, so it can be switched back).
+    val channels = all.filter { (counts[it.chatId] ?: 0) > 0 || it.chatId == filter }
+    if (channels.size < 2 && filter == 0L) return
     var open by remember { mutableStateOf(false) }
     val fmt = NumberFormat.getInstance()
     val selected = channels.firstOrNull { it.chatId == filter }
