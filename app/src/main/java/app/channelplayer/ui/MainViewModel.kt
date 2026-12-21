@@ -125,6 +125,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ?: c.db.photos().search(q.trim().lowercase(), ch)
         }
 
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     /** Rows for a playlist's keys, in playlist order. */
     private suspend fun <T> inOrder(keys: String?, load: suspend (List<String>) -> List<T>, keyOf: (T) -> String): List<T> {
         if (keys.isNullOrBlank()) return emptyList()
@@ -132,7 +134,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val rows = list.distinct().chunked(500).flatMap { load(it) }.associateBy(keyOf)
         return list.mapNotNull { rows[it] }.distinctBy(keyOf)
     }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val photoCounts: StateFlow<Map<Long, Int>> = c.db.photos().countsByChat()
         .map { list -> list.associate { it.chatId to it.count } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
