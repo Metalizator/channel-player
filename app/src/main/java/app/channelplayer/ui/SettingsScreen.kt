@@ -292,13 +292,11 @@ private fun PlaylistsSection(vm: MainViewModel) {
     var showMissing by remember { mutableStateOf<app.channelplayer.data.PlaylistEntity?>(null) }
     SectionTitle(
         "Playlists",
-        "Poweramp playlists show up in Music, matched to the songs in your channels.\n\n" +
-            "Connect Poweramp: Poweramp asks once whether to allow access.\n\n" +
-            "Or export them in Poweramp (Library → Playlists → ⋮ → Export) into the synced folder; " +
+        "Make playlists in Music, Videos and Photos with the Playlist button.\n\n" +
+            "To bring in Poweramp playlists, export them in Poweramp (Library → Playlists → ⋮ → Export) into the synced folder. " +
             "M3U files there are read every time the app opens.\n\n" +
             "Missing shows songs from a playlist that aren't in your channels yet.",
     )
-    OutlinedButton(onClick = { vm.connectPoweramp(context) }, modifier = Modifier.fillMaxWidth()) { Text("Connect Poweramp") }
     Button(onClick = { vm.refreshPlaylists() }, modifier = Modifier.fillMaxWidth()) { Text("Refresh playlists") }
     if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     playlists.filter { it.matched < it.total }.forEach { p ->

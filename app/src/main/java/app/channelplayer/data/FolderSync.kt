@@ -273,7 +273,9 @@ class FolderSync(
             }
         }
 
-        readMissingTags(folder, chatId, withContext(Dispatchers.IO) { listAudio(folder) })
+        val localNow = withContext(Dispatchers.IO) { listAudio(folder) }
+        readMissingTags(folder, chatId, localNow)
+        readMissingCovers(chatId, localNow)
         if (stopRequested.get()) return true.also { finish(summary(uploaded, downloaded, failed) + " Paused. Tap Resume to continue.") }
 
         finish(summary(uploaded, downloaded, failed))
@@ -451,6 +453,57 @@ class FolderSync(
     /** Posts in the channel with the same file name and size. The oldest of each group is kept. */
     data class Duplicate(val name: String, val keep: Long, val extra: List<Long>)
 
+    /** Why songs in the folder aren't (or aren't separately) in the channel. Each list holds file paths. */
+    data class MissingReport(
+        val notUploaded: List<String>,
+        val hidden: List<String>,
+        val otherFormats: List<String>,
+        val cueSheets: List<String>,
+        val sharedPosts: List<String>,
+        val folderSongs: Int,
+        val channelSongs: Int,
+    )
+
+    /** Compares the folder with the channel and explains every song that isn't a post of its own. */
+    suspend fun missingReport(chatId: Long): MissingReport? = withContext(Dispatchers.IO) {
+        val tree = prefs.syncFolder?.let(Uri::parse) ?: return@withContext null
+        val notUploaded = ArrayList<String>()
+        val hidden = ArrayList<String>()
+        val other = ArrayList<String>()
+        val cue = ArrayList<String>()
+        val pairs = db.sync().forChat(chatId).filter { !it.gone }
+        val paired = pairs.associateBy { it.path }
+        val music = ArrayList<String>()
+        fun walk(docId: String, prefix: String, inHidden: Boolean, depth: Int) {
+            if (depth > 12) return
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            val cols = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE)
+            context.contentResolver.query(children, cols, null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0) ?: continue
+                    val name = c.getString(1) ?: continue
+                    val mime = c.getString(2) ?: ""
+                    val path = "$prefix$name"
+                    val isHidden = inHidden || name.startsWith(".")
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) { walk(id, "$path/", isHidden, depth + 1); continue }
+                    val ext = name.substringAfterLast('.', "").lowercase()
+                    when {
+                        isMusic(name, mime) && isHidden -> hidden += path
+                        isMusic(name, mime) -> { music += path; if (path !in paired) notUploaded += path }
+                        ext == "cue" -> cue += path
+                        ext in PLAYLIST_EXTENSIONS || ext in IGNORED_EXTENSIONS || name.startsWith(".") || mime.startsWith("image/") -> {}
+                        else -> other += path
+                    }
+                }
+            }
+        }
+        walk(DocumentsContract.getTreeDocumentId(tree), "", false, 0)
+        val present = music.toHashSet()
+        val shared = pairs.filter { it.path in present }.groupBy { it.messageId }.values.filter { it.size > 1 }
+            .flatMap { group -> group.drop(1).map { it.path } }
+        MissingReport(notUploaded.sorted(), hidden.sorted(), other.sorted(), cue.sorted(), shared.sorted(), music.size + hidden.size, db.tracks().allFor(chatId).size)
+    }
+
     suspend fun findDuplicates(chatId: Long): List<Duplicate> =
         db.tracks().allFor(chatId)
             .filter { it.fileName.isNotBlank() && it.sizeBytes > 0 }
@@ -544,8 +597,16 @@ class FolderSync(
                     ?: throw java.io.IOException("Can't read ${f.name}")
             }
             val tags = withContext(Dispatchers.IO) { readTags(temp) }
+            // Telegram shows the album cover only if it's sent with the song: up to 320 px, JPEG.
+            val cover = withContext(Dispatchers.IO) {
+                coverJpeg({ it.setDataSource(temp.absolutePath) }, 320)?.let { bytes ->
+                    val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@let null
+                    val file = File(dir, temp.name + ".cover.jpg").apply { writeBytes(bytes) }
+                    dev.g000sha256.tdl.dto.InputThumbnail(InputFileLocal(file.absolutePath), bmp.width, bmp.height)
+                }
+            }
             val content = InputMessageAudio(
-                audio = InputAudio(InputFileLocal(temp.absolutePath), null, tags.durationSec, tags.title, tags.artist),
+                audio = InputAudio(InputFileLocal(temp.absolutePath), cover, tags.durationSec, tags.title, tags.artist),
                 caption = null,
             )
             return coroutineScope {
@@ -576,6 +637,7 @@ class FolderSync(
             return null
         } finally {
             temp.delete()
+            File(dir, temp.name + ".cover.jpg").delete()
         }
     }
 
@@ -626,6 +688,59 @@ class FolderSync(
             val f = byPath[pair.path] ?: continue
             val t = withContext(Dispatchers.IO) { readTags(f.uri) }
             db.tags().upsert(TagEntity(chatId, pair.messageId, t.album, t.genre, t.year))
+        }
+    }
+
+    /**
+     * Songs whose post has no cover get the cover embedded in the phone's copy, so lists show album art.
+     * Songs without any embedded art are marked with an empty thumbnail so they aren't read again.
+     */
+    private suspend fun readMissingCovers(chatId: Long, local: List<LocalFile>) {
+        val missing = db.tracks().withoutThumb(chatId).toHashSet()
+        if (missing.isEmpty()) return
+        val byPath = local.associateBy { it.path }
+        val todo = db.sync().forChat(chatId).filter { it.messageId in missing && it.path in byPath }
+        for ((i, pair) in todo.withIndex()) {
+            if (stopRequested.get()) return
+            if (i % 25 == 0) say("Reading album covers: $i of ${todo.size}")
+            val f = byPath[pair.path] ?: continue
+            val bytes = withContext(Dispatchers.IO) { coverJpeg({ it.setDataSource(context, f.uri) }, 160) }
+            db.tracks().setMiniThumb(chatId, pair.messageId, bytes ?: ByteArray(0))
+        }
+    }
+
+    /** A large cover for Now Playing, read from the phone's copy of a synced song. */
+    suspend fun localCoverPath(chatId: Long, messageId: Long): String? = withContext(Dispatchers.IO) {
+        val out = File(context.cacheDir, "covers/$chatId-$messageId.jpg")
+        if (out.exists()) return@withContext out.absolutePath
+        val folder = prefs.syncFolder?.let(Uri::parse) ?: return@withContext null
+        val pair = db.sync().byMessage(chatId, messageId) ?: return@withContext null
+        val uri = runCatching {
+            val docId = DocumentsContract.getTreeDocumentId(folder).trimEnd('/') + "/" + pair.path
+            DocumentsContract.buildDocumentUriUsingTree(folder, docId)
+        }.getOrNull() ?: return@withContext null
+        val bytes = coverJpeg({ it.setDataSource(context, uri) }, 640) ?: return@withContext null
+        out.parentFile?.mkdirs()
+        out.writeBytes(bytes)
+        out.absolutePath
+    }
+
+    /** The picture embedded in an audio file, scaled to at most [maxPx] and saved as JPEG, or null. */
+    private fun coverJpeg(open: (MediaMetadataRetriever) -> Unit, maxPx: Int): ByteArray? {
+        val r = MediaMetadataRetriever()
+        val raw = (try { open(r); r.embeddedPicture } catch (_: Exception) { null } finally { r.release() }) ?: return null
+        return try {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= maxPx && bounds.outHeight / (sample * 2) >= maxPx) sample *= 2
+            val full = android.graphics.BitmapFactory.decodeByteArray(raw, 0, raw.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+                ?: return null
+            val scale = minOf(1f, maxPx.toFloat() / maxOf(full.width, full.height))
+            val bmp = if (scale < 1f) android.graphics.Bitmap.createScaledBitmap(full, (full.width * scale).toInt().coerceAtLeast(1), (full.height * scale).toInt().coerceAtLeast(1), true) else full
+            java.io.ByteArrayOutputStream().use { o -> bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, o); o.toByteArray() }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -683,7 +798,11 @@ class FolderSync(
         private const val PARALLEL_UPLOADS = 3
         private const val CHANNEL_CHECK_EVERY = 12 * 3600_000L
         private const val MANUAL_CHECK_GAP = 10 * 60_000L
-        val MUSIC_EXTENSIONS = setOf("mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "alac", "aiff", "aif", "ape", "mka")
+        val MUSIC_EXTENSIONS = setOf(
+            "mp3", "m4a", "aac", "flac", "ogg", "oga", "opus", "wav", "wma", "alac", "aiff", "aif", "aifc", "ape", "mka",
+            "wv", "dsf", "dff", "mpc", "tta", "m4b", "mp2", "ac3", "amr", "caf",
+        )
+        private val IGNORED_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "txt", "nfo", "log", "nomedia", "ini", "db", "sfv", "md5", "accurip", "url")
         val PLAYLIST_EXTENSIONS = setOf("m3u", "m3u8", "pls")
         private val ID3_GENRES = listOf(
             "Blues", "Classic Rock", "Country", "Dance", "Disco", "Funk", "Grunge", "Hip-Hop", "Jazz", "Metal", "New Age",

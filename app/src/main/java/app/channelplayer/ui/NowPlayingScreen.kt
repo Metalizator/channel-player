@@ -144,7 +144,7 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
                     now.mediaId?.let { id ->
                         if (!now.isVideo) DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = {
                             preloadMenu = false
-                            vm.addToPlaylistKey.value = id
+                            vm.addToPlaylistKey.value = "music" to id
                         })
                         DropdownMenuItem(text = { Text("Save this track to Music") }, onClick = {
                             preloadMenu = false

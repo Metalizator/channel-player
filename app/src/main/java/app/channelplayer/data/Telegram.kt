@@ -55,7 +55,18 @@ data class ChatSummary(val id: Long, val title: String, val isChannel: Boolean)
 data class LinkedChat(val chat: ChatSummary, val needsJoin: Boolean, val memberCount: Int = 0)
 
 data class PostLink(val label: String, val url: String, val external: Boolean = false)
-data class PinnedPost(val messageId: Long, val text: String, val links: List<PostLink>, val chatId: Long = 0, val kind: String = "")
+data class PinnedPost(
+    val messageId: Long,
+    val text: String,
+    val links: List<PostLink>,
+    val chatId: Long = 0,
+    /** song, video, photo, file or post; empty for a text post. */
+    val kind: String = "",
+    /** The link the post was opened from. */
+    val url: String = "",
+    /** track, video or photo when the post's media is in the library here. */
+    val inLibrary: String = "",
+)
 
 class TelegramException(val code: Int, message: String) : IOException(message)
 

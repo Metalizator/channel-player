@@ -1,6 +1,8 @@
 package app.channelplayer.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -108,7 +110,7 @@ fun PinnedPostsDialog(vm: MainViewModel) {
                 val top = stack.lastOrNull()
                 if (top != null) {
                     LazyColumn(Modifier.heightIn(max = 520.dp)) {
-                        item { PostCard(top, maxLines = Int.MAX_VALUE, opened = true, onLink = onLink) }
+                        item { PostCard(top, maxLines = Int.MAX_VALUE, opened = true, onLink = onLink, vm = vm) }
                     }
                     return@Column
                 }
@@ -138,10 +140,16 @@ fun PinnedPostsDialog(vm: MainViewModel) {
 }
 
 @Composable
-private fun PostCard(post: app.channelplayer.data.PinnedPost, maxLines: Int, opened: Boolean = false, onLink: (app.channelplayer.data.PostLink) -> Unit) {
+private fun PostCard(post: app.channelplayer.data.PinnedPost, maxLines: Int, opened: Boolean = false, onLink: (app.channelplayer.data.PostLink) -> Unit, vm: MainViewModel? = null) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (opened && post.kind.isNotEmpty()) Text(
+            if (opened && vm != null && (post.kind == "photo" || post.kind == "video")) PostPreview(vm, post)
+            if (opened && vm != null && post.inLibrary.isNotEmpty()) {
+                androidx.compose.material3.Button(onClick = { vm.openPostMedia(post) }, modifier = Modifier.fillMaxWidth()) {
+                    Text(when (post.inLibrary) { "photo" -> "Show in Photos"; "video" -> "Play video"; else -> "Play song" })
+                }
+            }
+            if (opened && post.kind.isNotEmpty() && post.inLibrary.isEmpty()) Text(
                 "This ${post.kind} isn't in your library here, so it opens in Telegram.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -158,5 +166,28 @@ private fun PostCard(post: app.channelplayer.data.PinnedPost, maxLines: Int, ope
                 }
             }
         }
+    }
+}
+
+/** The photo (or video thumbnail) of an opened post. */
+@Composable
+private fun PostPreview(vm: MainViewModel, post: app.channelplayer.data.PinnedPost) {
+    val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, post.chatId, post.messageId) {
+        val path = if (post.kind == "photo") vm.photoPath(post.chatId, post.messageId, full = true)
+        else vm.videoThumbPath(post.chatId, post.messageId)
+        value = path?.let { p ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(p) }
+        }?.asImageBitmap()
+    }
+    val img = image
+    if (img == null) {
+        Box(Modifier.fillMaxWidth().heightIn(min = 120.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    } else {
+        androidx.compose.foundation.Image(
+            img, null,
+            contentScale = androidx.compose.ui.layout.ContentScale.FillWidth,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
+                .clickable { if (post.inLibrary.isNotEmpty()) vm.openPostMedia(post) },
+        )
     }
 }

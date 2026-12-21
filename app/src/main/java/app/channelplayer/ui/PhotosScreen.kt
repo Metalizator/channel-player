@@ -62,6 +62,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -123,7 +124,8 @@ fun PhotosScreen(vm: MainViewModel, gridState: LazyGridState, onOpen: (Int) -> U
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            ChannelDropdown(vm, counts, counts.values.sum())
+            PlaylistBar(vm, "photo", "All photos", "photos")
+            if (vm.photoPlaylist.collectAsStateWithLifecycle().value == null) ChannelDropdown(vm, counts, counts.values.sum())
         }
         Box(Modifier.fillMaxSize()) {
             LazyVerticalGrid(
@@ -256,6 +258,7 @@ fun PhotoViewer(vm: MainViewModel, startIndex: Int, onClose: (lastIndex: Int) ->
                 IconButton(onClick = { slideshow = !slideshow; if (slideshow) chrome = false }) {
                     Icon(if (slideshow) Icons.Default.Pause else Icons.Default.PlayArrow, "Slideshow", tint = Color.White)
                 }
+                IconButton(onClick = { vm.savePhoto(current) }) { Icon(Icons.Default.Download, "Save to Pictures", tint = Color.White) }
                 var more by remember { mutableStateOf(false) }
                 Box {
                     IconButton(onClick = { more = true }) { Icon(Icons.Default.MoreVert, "More", tint = Color.White) }
@@ -263,10 +266,6 @@ fun PhotoViewer(vm: MainViewModel, startIndex: Int, onClose: (lastIndex: Int) ->
                         androidx.compose.material3.DropdownMenuItem(
                             text = { Text("Show in list") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.ViewList, null) },
                             onClick = { more = false; onClose(pager.currentPage) },
-                        )
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = { Text("Save to Pictures") }, leadingIcon = { Icon(Icons.Default.Download, null) },
-                            onClick = { more = false; vm.savePhoto(current) },
                         )
                         androidx.compose.material3.DropdownMenuItem(
                             text = { Text("Share") }, leadingIcon = { Icon(Icons.Default.Share, null) },
@@ -280,6 +279,16 @@ fun PhotoViewer(vm: MainViewModel, startIndex: Int, onClose: (lastIndex: Int) ->
                             text = { Text("Details") }, leadingIcon = { Icon(Icons.Default.Info, null) },
                             onClick = { more = false; info = true },
                         )
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text("Add to playlist…") }, leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, null) },
+                            onClick = { more = false; vm.addToPlaylistKey.value = "photo" to current.key },
+                        )
+                        vm.photoPlaylist.value?.let { pl ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Remove from this playlist") }, leadingIcon = { Icon(Icons.Default.Close, null) },
+                                onClick = { more = false; vm.removeFromPlaylist("photo", pl, current.key) },
+                            )
+                        }
                     }
                 }
             }

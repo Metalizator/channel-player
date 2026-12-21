@@ -122,6 +122,12 @@ interface TrackDao {
     @Query("SELECT miniThumb FROM tracks WHERE chatId = :chatId AND messageId = :messageId")
     suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray?
 
+    @Query("SELECT messageId FROM tracks WHERE chatId = :chatId AND miniThumb IS NULL")
+    suspend fun withoutThumb(chatId: Long): List<Long>
+
+    @Query("UPDATE tracks SET miniThumb = :thumb WHERE chatId = :chatId AND messageId = :messageId")
+    suspend fun setMiniThumb(chatId: Long, messageId: Long, thumb: ByteArray)
+
     @Query("SELECT COUNT(*) FROM tracks WHERE chatId = :chatId")
     suspend fun countFor(chatId: Long): Int
 
@@ -240,6 +246,9 @@ interface PhotoDao {
     @Query("SELECT chatId, messageId, caption, width, height, sizeBytes, date FROM photos WHERE chatId = :chatId AND messageId = :messageId")
     fun byKey(chatId: Long, messageId: Long): Flow<List<PhotoRow>>
 
+    @Query("SELECT chatId, messageId, caption, width, height, sizeBytes, date FROM photos WHERE (chatId || ':' || messageId) IN (:keys)")
+    suspend fun byKeys(keys: List<String>): List<PhotoRow>
+
     @Query("SELECT miniThumb FROM photos WHERE chatId = :chatId AND messageId = :messageId")
     suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray?
 
@@ -275,6 +284,9 @@ interface VideoDao {
 
     @Query("SELECT chatId, messageId, title, fileName, durationSec, date, positionMs FROM videos WHERE chatId = :chatId AND messageId = :messageId")
     fun byKey(chatId: Long, messageId: Long): Flow<List<VideoRow>>
+
+    @Query("SELECT chatId, messageId, title, fileName, durationSec, date, positionMs FROM videos WHERE (chatId || ':' || messageId) IN (:keys)")
+    suspend fun byKeys(keys: List<String>): List<VideoRow>
 
     @Query(
         "SELECT chatId, messageId, title, fileName, durationSec, date, positionMs FROM videos " +
@@ -351,6 +363,9 @@ interface SyncDao {
 
     @Query("SELECT * FROM sync_map")
     suspend fun all(): List<SyncEntity>
+
+    @Query("SELECT * FROM sync_map WHERE chatId = :chatId AND messageId = :messageId LIMIT 1")
+    suspend fun byMessage(chatId: Long, messageId: Long): SyncEntity?
 
     @Query("UPDATE sync_map SET messageId = :keep WHERE chatId = :chatId AND messageId = :old")
     suspend fun repoint(chatId: Long, old: Long, keep: Long)
@@ -442,12 +457,38 @@ interface PlaylistDao {
     suspend fun deleteMissing(source: String, keep: List<String>)
 }
 
+/** A playlist of videos or photos, made in the app. [kind] is "video" or "photo"; [keys] are item keys, one per line. */
+@Entity(tableName = "media_playlists", primaryKeys = ["kind", "name"])
+data class MediaPlaylistEntity(
+    val kind: String,
+    val name: String,
+    val keys: String,
+    val updated: Long,
+) {
+    val count: Int get() = if (keys.isBlank()) 0 else keys.count { it == '\n' } + 1
+}
+
+@Dao
+interface MediaPlaylistDao {
+    @Query("SELECT * FROM media_playlists WHERE kind = :kind ORDER BY name COLLATE NOCASE")
+    fun all(kind: String): Flow<List<MediaPlaylistEntity>>
+
+    @Query("SELECT * FROM media_playlists WHERE kind = :kind AND name = :name")
+    suspend fun get(kind: String, name: String): MediaPlaylistEntity?
+
+    @Upsert
+    suspend fun upsert(p: MediaPlaylistEntity)
+
+    @Query("DELETE FROM media_playlists WHERE kind = :kind AND name = :name")
+    suspend fun delete(kind: String, name: String)
+}
+
 @Database(
     entities = [
         TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class, PhotoEntity::class,
-        SyncEntity::class, PlaylistEntity::class, TagEntity::class,
+        SyncEntity::class, PlaylistEntity::class, TagEntity::class, MediaPlaylistEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -459,6 +500,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun sync(): SyncDao
     abstract fun playlists(): PlaylistDao
     abstract fun tags(): TagDao
+    abstract fun mediaPlaylists(): MediaPlaylistDao
 
     companion object {
         /** Adds the videos table. Channels that finished scanning continue with the new video phase. */
@@ -540,9 +582,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Playlists for videos and photos. */
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `media_playlists` (`kind` TEXT NOT NULL, `name` TEXT NOT NULL, " +
+                        "`keys` TEXT NOT NULL, `updated` INTEGER NOT NULL, PRIMARY KEY(`kind`, `name`))"
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
                 .build()
     }
 }

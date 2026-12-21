@@ -132,7 +132,8 @@ fun VideosScreen(vm: MainViewModel, gridState: androidx.compose.foundation.lazy.
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            ChannelDropdown(vm, counts, counts.values.sum())
+            PlaylistBar(vm, "video", "All videos", "videos")
+            if (vm.videoPlaylist.collectAsStateWithLifecycle().value == null) ChannelDropdown(vm, counts, counts.values.sum())
         }
     Box(Modifier.fillMaxSize()) {
     LazyVerticalGrid(
@@ -255,6 +256,10 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modi
             DropdownMenuItem(text = { Text("Preload (download now)") }, onClick = { menu = false; vm.preloadVideo(v) })
             DropdownMenuItem(text = { Text("Save to Gallery") }, onClick = { menu = false; vm.saveVideo(v, SaveTarget.Gallery) })
             DropdownMenuItem(text = { Text("Save to Downloads") }, onClick = { menu = false; vm.saveVideo(v, SaveTarget.Downloads) })
+            DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { menu = false; vm.addToPlaylistKey.value = "video" to v.key })
+            vm.videoPlaylist.value?.let { pl ->
+                DropdownMenuItem(text = { Text("Remove from this playlist") }, onClick = { menu = false; vm.removeFromPlaylist("video", pl, v.key) })
+            }
         }
     }
 }

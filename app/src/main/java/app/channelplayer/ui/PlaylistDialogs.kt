@@ -1,6 +1,9 @@
 package app.channelplayer.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,9 +29,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 /** "Add to playlist" for one track: pick a playlist, or type a name to make a new one. */
 @Composable
 fun AddToPlaylistDialog(vm: MainViewModel) {
-    val key by vm.addToPlaylistKey.collectAsStateWithLifecycle()
-    val k = key ?: return
-    val playlists by vm.playlists.collectAsStateWithLifecycle()
+    val pending by vm.addToPlaylistKey.collectAsStateWithLifecycle()
+    val (kind, k) = pending ?: return
+    val playlists by vm.playlistsOf(kind).collectAsStateWithLifecycle()
     var newName by remember(k) { mutableStateOf("") }
     val close = { vm.addToPlaylistKey.value = null }
     AlertDialog(
@@ -36,11 +39,11 @@ fun AddToPlaylistDialog(vm: MainViewModel) {
         title = { Text("Add to playlist") },
         text = {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                playlists.forEach { p ->
+                playlists.forEach { (name, _) ->
                     Text(
-                        p.name,
+                        name,
                         style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.fillMaxWidth().clickable { vm.addToPlaylist(p.name, k); close() }.padding(vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth().clickable { vm.addToPlaylist(kind, name, k); close() }.padding(vertical = 12.dp),
                     )
                 }
                 if (playlists.isNotEmpty()) HorizontalDivider()
@@ -53,7 +56,7 @@ fun AddToPlaylistDialog(vm: MainViewModel) {
             }
         },
         confirmButton = {
-            TextButton(onClick = { vm.addToPlaylist(newName, k); close() }, enabled = newName.isNotBlank()) { Text("Create and add") }
+            TextButton(onClick = { vm.addToPlaylist(kind, newName, k); close() }, enabled = newName.isNotBlank()) { Text("Create and add") }
         },
         dismissButton = { TextButton(onClick = close) { Text("Cancel") } },
     )
@@ -74,4 +77,60 @@ fun PlaylistNameDialog(title: String, initial: String, confirm: String, allowEmp
         confirmButton = { TextButton(onClick = { onDone(name) }, enabled = allowEmpty || name.isNotBlank()) { Text(confirm) } },
         dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel") } },
     )
+}
+
+/**
+ * "Playlist: All ▾" for one section (music, video or photo). The menu opens a playlist, makes a new one,
+ * and, while one is open, pins, renames or deletes it. Everything is stacked in the one menu.
+ */
+@Composable
+fun PlaylistBar(vm: MainViewModel, kind: String, allLabel: String, itemWord: String) {
+    val lists by vm.playlistsOf(kind).collectAsStateWithLifecycle()
+    val selected by vm.selectedPlaylist(kind).collectAsStateWithLifecycle()
+    val pins by vm.pinnedPlaylists.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<String?>(null) }
+    val current = selected
+    when (dialog) {
+        "new" -> PlaylistNameDialog("New playlist", "", "Create") { n -> dialog = null; if (n != null) vm.createPlaylist(kind, n) }
+        "rename" -> if (current != null) PlaylistNameDialog("Rename playlist", current, "Rename") { n -> dialog = null; if (n != null) vm.renamePlaylist(kind, current, n) }
+        "delete" -> if (current != null) AlertDialog(
+            onDismissRequest = { dialog = null },
+            title = { Text("Delete \"$current\"?") },
+            text = { Text("Only the playlist is deleted. The $itemWord stay in your channels.") },
+            confirmButton = { TextButton(onClick = { dialog = null; vm.deletePlaylist(kind, current) }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } },
+        )
+    }
+    androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth()) {
+        androidx.compose.material3.OutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) {
+            androidx.compose.material3.Icon(Icons.AutoMirrored.Filled.PlaylistPlay, null)
+            Text(
+                "  Playlist: " + (current ?: allLabel),
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            androidx.compose.material3.Icon(Icons.Default.ArrowDropDown, null)
+        }
+        androidx.compose.material3.DropdownMenu(open, { open = false }, modifier = Modifier.heightIn(max = 480.dp)) {
+            androidx.compose.material3.DropdownMenuItem(text = { Text(allLabel) }, onClick = { open = false; vm.selectedPlaylist(kind).value = null })
+            lists.forEach { (name, n) ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text((if (vm.isPinned(kind, name, pins)) "📌 " else "") + "$name · $n", maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
+                    onClick = { open = false; vm.selectedPlaylist(kind).value = name },
+                )
+            }
+            HorizontalDivider()
+            androidx.compose.material3.DropdownMenuItem(text = { Text("New playlist…") }, onClick = { open = false; dialog = "new" })
+            if (current != null) {
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(if (vm.isPinned(kind, current, pins)) "Unpin \"$current\"" else "Pin \"$current\" to top") },
+                    onClick = { open = false; vm.togglePin(kind, current) },
+                )
+                androidx.compose.material3.DropdownMenuItem(text = { Text("Rename \"$current\"…") }, onClick = { open = false; dialog = "rename" })
+                androidx.compose.material3.DropdownMenuItem(text = { Text("Delete \"$current\"…") }, onClick = { open = false; dialog = "delete" })
+            }
+        }
+    }
 }

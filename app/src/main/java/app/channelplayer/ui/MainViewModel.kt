@@ -69,9 +69,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 0 = all channels, otherwise only this chat. */
     val channelFilter = MutableStateFlow(0L)
 
-    /** Set by the side menu's Playlists item: Music opens its playlist list. */
-    val openPlaylistMenu = MutableStateFlow(false)
-
     /** The playlist shown in Music instead of the whole library, or null. */
     val playlist = MutableStateFlow<String?>(null)
     val playlists: StateFlow<List<app.channelplayer.data.PlaylistEntity>> = c.db.playlists().all()
@@ -103,12 +100,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     val videoQuery = MutableStateFlow("")
-    val videos: StateFlow<List<VideoRow>> = combine(videoQuery.debounce(150), channelFilter) { q, ch -> q to ch }
-        .flatMapLatest { (q, ch) -> linkKey(q)?.let { (chat, msg) -> c.db.videos().byKey(chat, msg) } ?: c.db.videos().search(q.trim().lowercase(), ch) }
+    val videoPlaylist = MutableStateFlow<String?>(null)
+    val videos: StateFlow<List<VideoRow>> = combine(videoQuery.debounce(150), channelFilter, videoPlaylist) { q, ch, pl -> Triple(q, ch, pl) }
+        .flatMapLatest { (q, ch, pl) ->
+            linkKey(q)?.let { (chat, msg) -> c.db.videos().byKey(chat, msg) }
+                ?: pl?.let { name ->
+                    c.db.mediaPlaylists().all("video").map { all -> all.firstOrNull { it.name == name } }.distinctUntilChanged().map { p ->
+                        inOrder(p?.keys, { c.db.videos().byKeys(it) }, { it.key }).filter { q.isBlank() || "${it.title} ${it.fileName}".lowercase().contains(q.trim().lowercase()) }
+                    }
+                }
+                ?: c.db.videos().search(q.trim().lowercase(), ch)
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val photoQuery = MutableStateFlow("")
-    val photos: StateFlow<List<app.channelplayer.data.PhotoRow>> = combine(photoQuery.debounce(150), channelFilter) { q, ch -> q to ch }
-        .flatMapLatest { (q, ch) -> linkKey(q)?.let { (chat, msg) -> c.db.photos().byKey(chat, msg) } ?: c.db.photos().search(q.trim().lowercase(), ch) }
+    val photoPlaylist = MutableStateFlow<String?>(null)
+    val photos: StateFlow<List<app.channelplayer.data.PhotoRow>> = combine(photoQuery.debounce(150), channelFilter, photoPlaylist) { q, ch, pl -> Triple(q, ch, pl) }
+        .flatMapLatest { (q, ch, pl) ->
+            linkKey(q)?.let { (chat, msg) -> c.db.photos().byKey(chat, msg) }
+                ?: pl?.let { name ->
+                    c.db.mediaPlaylists().all("photo").map { all -> all.firstOrNull { it.name == name } }.distinctUntilChanged().map { p ->
+                        inOrder(p?.keys, { c.db.photos().byKeys(it) }, { it.key }).filter { q.isBlank() || it.caption.lowercase().contains(q.trim().lowercase()) }
+                    }
+                }
+                ?: c.db.photos().search(q.trim().lowercase(), ch)
+        }
+
+    /** Rows for a playlist's keys, in playlist order. */
+    private suspend fun <T> inOrder(keys: String?, load: suspend (List<String>) -> List<T>, keyOf: (T) -> String): List<T> {
+        if (keys.isNullOrBlank()) return emptyList()
+        val list = keys.split('\n').filter { it.isNotBlank() }
+        val rows = list.distinct().chunked(500).flatMap { load(it) }.associateBy(keyOf)
+        return list.mapNotNull { rows[it] }.distinctBy(keyOf)
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val photoCounts: StateFlow<Map<Long, Int>> = c.db.photos().countsByChat()
         .map { list -> list.associate { it.chatId to it.count } }
@@ -377,18 +400,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (post != null) {
                 val chat = post.chatId
                 val msg = post.messageId
-                c.db.tracks().byKey(chat, msg).first().firstOrNull()?.let { player.play(listOf(it)); toast.value = "Playing ${it.title}"; return@launch }
-                c.db.videos().byKey(chat, msg).first().firstOrNull()?.let { player.playVideo(it); toast.value = "Playing video"; return@launch }
-                if (c.db.photos().byKey(chat, msg).first().isNotEmpty()) {
-                    channelFilter.value = 0
-                    photoQuery.value = url
-                    pinnedFor.value = null
-                    postStack.value = emptyList()
-                    openTab.value = 4
-                    return@launch
+                val inLibrary = when {
+                    c.db.tracks().byKey(chat, msg).first().isNotEmpty() -> "track"
+                    c.db.videos().byKey(chat, msg).first().isNotEmpty() -> "video"
+                    c.db.photos().byKey(chat, msg).first().isNotEmpty() -> "photo"
+                    else -> ""
                 }
-                postStack.value = postStack.value + post.copy(text = post.text, links = post.links + listOfNotNull(
-                    if (post.kind.isNotEmpty()) app.channelplayer.data.PostLink("Open in Telegram", url, external = true) else null,
+                val opened = post.copy(url = url, inLibrary = inLibrary)
+                // A bare song, video or photo opens straight away; one with links shows as a post, so its links stay reachable.
+                if (inLibrary.isNotEmpty() && post.links.isEmpty()) { openPostMedia(opened); return@launch }
+                postStack.value = postStack.value + opened.copy(links = post.links + listOfNotNull(
+                    if (post.kind.isNotEmpty() && inLibrary.isEmpty()) app.channelplayer.data.PostLink("Open in Telegram", url, external = true) else null,
                 ))
                 return@launch
             }
@@ -399,6 +421,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
         } finally {
             linkLoading.value = false
+        }
+    }
+
+    /** Plays a linked song or video, or shows a linked photo in Photos. */
+    fun openPostMedia(post: app.channelplayer.data.PinnedPost) = viewModelScope.launch {
+        val chat = post.chatId
+        val msg = post.messageId
+        when (post.inLibrary) {
+            "track" -> c.db.tracks().byKey(chat, msg).first().firstOrNull()?.let { player.play(listOf(it)); toast.value = "Playing ${it.title}" }
+            "video" -> c.db.videos().byKey(chat, msg).first().firstOrNull()?.let { player.playVideo(it); toast.value = "Playing video" }
+            "photo" -> {
+                channelFilter.value = 0
+                photoQuery.value = post.url
+                pinnedFor.value = null
+                postStack.value = emptyList()
+                openTab.value = 4
+            }
         }
     }
 
@@ -502,6 +541,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         duplicates.value = c.sync.findDuplicates(chat)
     }
 
+    val missing = MutableStateFlow<app.channelplayer.data.FolderSync.MissingReport?>(null)
+    val missingBusy = MutableStateFlow(false)
+    fun findMissing() = viewModelScope.launch {
+        val chat = prefs.syncChat
+        if (chat == 0L || prefs.syncFolder == null) { toast.value = "Choose the folder and channel first"; return@launch }
+        missingBusy.value = true
+        try {
+            missing.value = c.sync.missingReport(chat)
+        } catch (e: Exception) {
+            toast.value = "Couldn't read the folder: ${e.message}"
+        } finally {
+            missingBusy.value = false
+        }
+    }
+
     fun deleteDuplicates() = viewModelScope.launch {
         val list = duplicates.value ?: return@launch
         duplicates.value = null
@@ -541,73 +595,98 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- Playlists ----------
 
-    fun connectPoweramp(activity: android.content.Context) = viewModelScope.launch {
-        val pl = c.playlists
-        if (!pl.powerampInstalled()) { toast.value = "Poweramp isn't installed on this phone"; return@launch }
-        if (pl.hasPowerampAccess()) { toast.value = "Poweramp is already connected. " + pl.refresh(); return@launch }
-        if (!pl.askPowerampPermission(activity)) {
-            toast.value = "Couldn't reach Poweramp. Open Poweramp once, come back and tap Connect again."
-            return@launch
-        }
-        // Wait for the answer in Poweramp, then bring the playlists in right away.
-        repeat(45) {
-            kotlinx.coroutines.delay(2_000)
-            if (pl.hasPowerampAccess()) {
-                toast.value = "Poweramp connected. " + pl.refresh()
-                return@launch
-            }
-        }
-        toast.value = "Poweramp didn't answer. Open Poweramp and start a song, then come back and tap Connect again."
-    }
-
     fun refreshPlaylists() = viewModelScope.launch { toast.value = c.playlists.refresh() }
 
-    /** The track waiting for the "Add to playlist" dialog, or null when it's closed. */
-    val addToPlaylistKey = MutableStateFlow<String?>(null)
+    /** The item waiting for the "Add to playlist" dialog as (kind, key), or null when it's closed. Kind is music, video or photo. */
+    val addToPlaylistKey = MutableStateFlow<Pair<String, String>?>(null)
 
-    fun addToPlaylist(name: String, key: String) = viewModelScope.launch {
-        val n = name.trim()
-        if (n.isEmpty()) return@launch
-        toast.value = if (c.playlists.addTrack(n, key)) "Added to $n" else "Already in $n"
+    /** The open playlist of a section, or null for everything. */
+    fun selectedPlaylist(kind: String): MutableStateFlow<String?> = when (kind) {
+        "video" -> videoPlaylist
+        "photo" -> photoPlaylist
+        else -> playlist
     }
 
-    fun removeFromPlaylist(name: String, key: String) = viewModelScope.launch {
-        c.playlists.removeTrack(name, key)
+    private fun pinKey(kind: String, name: String) = if (kind == "music") name else "$kind:$name"
+
+    /** A section's playlists as (name, item count), pinned ones first. */
+    fun playlistsOf(kind: String): StateFlow<List<Pair<String, Int>>> = when (kind) {
+        "video" -> videoPlaylists
+        "photo" -> photoPlaylists
+        else -> musicPlaylists
+    }
+    private val musicPlaylists = playlists.map { list -> list.map { it.name to it.matched } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private fun mediaLists(kind: String) = c.db.mediaPlaylists().all(kind)
+        .combine(c.prefs.pinnedPlaylists) { list, pinned -> list.sortedByDescending { "$kind:${it.name}" in pinned }.map { it.name to it.count } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val videoPlaylists by lazy { mediaLists("video") }
+    private val photoPlaylists by lazy { mediaLists("photo") }
+
+    fun isPinned(kind: String, name: String, pins: Set<String>) = pinKey(kind, name) in pins
+
+    fun addToPlaylist(kind: String, name: String, key: String) = viewModelScope.launch {
+        val n = name.trim()
+        if (n.isEmpty()) return@launch
+        val added = if (kind == "music") c.playlists.addTrack(n, key) else {
+            val dao = c.db.mediaPlaylists()
+            val p = dao.get(kind, n)
+            val keys = p?.keys?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+            if (key in keys) false else { dao.upsert(app.channelplayer.data.MediaPlaylistEntity(kind, n, (keys + key).joinToString("\n"), System.currentTimeMillis())); true }
+        }
+        toast.value = if (added) "Added to $n" else "Already in $n"
+    }
+
+    fun removeFromPlaylist(kind: String, name: String, key: String) = viewModelScope.launch {
+        if (kind == "music") c.playlists.removeTrack(name, key) else {
+            val dao = c.db.mediaPlaylists()
+            val p = dao.get(kind, name) ?: return@launch
+            dao.upsert(p.copy(keys = p.keys.split('\n').filter { it.isNotBlank() && it != key }.joinToString("\n"), updated = System.currentTimeMillis()))
+        }
         toast.value = "Removed from $name"
     }
 
-    fun createPlaylist(name: String) = viewModelScope.launch {
+    fun createPlaylist(kind: String, name: String) = viewModelScope.launch {
         val n = name.trim()
-        if (n.isNotEmpty()) { c.playlists.create(n); playlist.value = n }
+        if (n.isEmpty()) return@launch
+        if (kind == "music") c.playlists.create(n)
+        else if (c.db.mediaPlaylists().get(kind, n) == null) c.db.mediaPlaylists().upsert(app.channelplayer.data.MediaPlaylistEntity(kind, n, "", System.currentTimeMillis()))
+        selectedPlaylist(kind).value = n
     }
 
     val pinnedPlaylists = c.prefs.pinnedPlaylists
 
-    fun togglePin(name: String) {
+    fun togglePin(kind: String, name: String) {
+        val k = pinKey(kind, name)
         val now = c.prefs.pinnedPlaylists.value
-        c.prefs.setPinnedPlaylists(if (name in now) now - name else now + name)
+        c.prefs.setPinnedPlaylists(if (k in now) now - k else now + k)
     }
 
-    fun renamePlaylist(old: String, new: String) = viewModelScope.launch {
+    fun renamePlaylist(kind: String, old: String, new: String) = viewModelScope.launch {
         val n = new.trim()
-        if (n.isEmpty()) return@launch
-        if (c.playlists.rename(old, n)) {
-            if (playlist.value == old) playlist.value = n
-            val pins = c.prefs.pinnedPlaylists.value
-            if (old in pins) c.prefs.setPinnedPlaylists(pins - old + n)
+        if (n.isEmpty() || n == old) return@launch
+        val ok = if (kind == "music") c.playlists.rename(old, n) else {
+            val dao = c.db.mediaPlaylists()
+            val p = dao.get(kind, old)
+            if (p == null || dao.get(kind, n) != null) false
+            else { dao.delete(kind, old); dao.upsert(p.copy(name = n, updated = System.currentTimeMillis())); true }
         }
-        else toast.value = "There's already a playlist called $n"
+        if (ok) {
+            if (selectedPlaylist(kind).value == old) selectedPlaylist(kind).value = n
+            val pins = c.prefs.pinnedPlaylists.value
+            if (pinKey(kind, old) in pins) c.prefs.setPinnedPlaylists(pins - pinKey(kind, old) + pinKey(kind, n))
+        } else toast.value = "There's already a playlist called $n"
     }
 
-    fun deletePlaylist(name: String) = viewModelScope.launch {
-        c.playlists.delete(name)
-        c.prefs.setPinnedPlaylists(c.prefs.pinnedPlaylists.value - name)
-        if (playlist.value == name) playlist.value = null
+    fun deletePlaylist(kind: String, name: String) = viewModelScope.launch {
+        if (kind == "music") c.playlists.delete(name) else c.db.mediaPlaylists().delete(kind, name)
+        c.prefs.setPinnedPlaylists(c.prefs.pinnedPlaylists.value - pinKey(kind, name))
+        if (selectedPlaylist(kind).value == name) selectedPlaylist(kind).value = null
         toast.value = "Deleted $name"
     }
 
     init {
-        // Poweramp playlists change outside the app; read them again each time the app opens.
+        // Exported playlist files can change outside the app; read them again each time the app opens.
         viewModelScope.launch { c.playlists.refreshQuietly() }
     }
 
@@ -627,7 +706,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     suspend fun miniThumb(row: TrackRow): ByteArray? = c.db.tracks().miniThumb(row.chatId, row.messageId)
     suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray? = c.db.tracks().miniThumb(chatId, messageId)
-    suspend fun coverPath(chatId: Long, messageId: Long): String? = telegram.coverPath(chatId, messageId)
+    suspend fun coverPath(chatId: Long, messageId: Long): String? =
+        telegram.coverPath(chatId, messageId) ?: c.sync.localCoverPath(chatId, messageId)
 
     fun refreshCacheSize() = viewModelScope.launch {
         _cacheBytes.value = telegram.cacheSizeBytes()

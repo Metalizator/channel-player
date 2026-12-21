@@ -14,6 +14,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -53,8 +60,13 @@ fun SyncScreen(vm: MainViewModel) {
     val prefs = vm.prefs
     val chosen = channels.firstOrNull { it.chatId == prefs.syncChat }
     var showSettings by rememberSaveable { mutableStateOf(prefs.syncFolder == null || chosen == null) }
-    var filterBy by rememberSaveable { mutableStateOf("") }
-    var filterValue by rememberSaveable { mutableStateOf("") }
+    // One value per tag; all set filters apply together.
+    var fArtist by rememberSaveable { mutableStateOf("") }
+    var fAlbum by rememberSaveable { mutableStateOf("") }
+    var fGenre by rememberSaveable { mutableStateOf("") }
+    var fYear by rememberSaveable { mutableStateOf("") }
+    var sortBy by rememberSaveable { mutableStateOf("added") }
+    var picking by rememberSaveable { mutableStateOf("") }
 
     fun valueOf(t: app.channelplayer.data.TaggedTrack, by: String): String = when (by) {
         "artist" -> t.artist
@@ -63,9 +75,32 @@ fun SyncScreen(vm: MainViewModel) {
         "year" -> t.year.orEmpty()
         else -> ""
     }.ifBlank { "Unknown" }
+    fun current(by: String) = when (by) { "artist" -> fArtist; "album" -> fAlbum; "genre" -> fGenre; else -> fYear }
+    fun set(by: String, v: String) { when (by) { "artist" -> fArtist = v; "album" -> fAlbum = v; "genre" -> fGenre = v; else -> fYear = v } }
+    val tags = listOf("artist", "album", "genre", "year")
+    fun matches(t: app.channelplayer.data.TaggedTrack, except: String?) =
+        tags.all { by -> by == except || current(by).isEmpty() || valueOf(t, by) == current(by) }
 
-    val shown = remember(library, filterBy, filterValue) {
-        if (filterBy.isEmpty() || filterValue.isEmpty()) library else library.filter { valueOf(it, filterBy) == filterValue }
+    val shown = remember(library, fArtist, fAlbum, fGenre, fYear, sortBy) {
+        val list = library.filter { matches(it, null) }
+        val unknownLast = { v: String? -> v.isNullOrBlank() }
+        when (sortBy) {
+            "title" -> list.sortedBy { it.title.lowercase() }
+            "artist" -> list.sortedWith(compareBy({ it.artist.isBlank() }, { it.artist.lowercase() }, { it.album.orEmpty().lowercase() }, { it.title.lowercase() }))
+            "album" -> list.sortedWith(compareBy({ unknownLast(it.album) }, { it.album.orEmpty().lowercase() }, { it.title.lowercase() }))
+            "year" -> list.sortedWith(compareBy({ unknownLast(it.year) }, { it.year.orEmpty() }, { it.album.orEmpty().lowercase() }))
+            "genre" -> list.sortedWith(compareBy({ unknownLast(it.genre) }, { it.genre.orEmpty().lowercase() }, { it.artist.lowercase() }))
+            else -> list
+        }
+    }
+    if (picking.isNotEmpty()) {
+        val by = picking
+        val values = remember(library, by, fArtist, fAlbum, fGenre, fYear) {
+            library.filter { matches(it, by) }.groupingBy { valueOf(it, by) }.eachCount().entries
+                .sortedWith(compareBy({ it.key == "Unknown" }, { it.key.lowercase() }))
+                .map { it.key to it.value }
+        }
+        FilterPicker(by.replaceFirstChar { it.uppercase() }, values, onPick = { set(by, it); picking = "" }, onClose = { picking = "" })
     }
     val rows = remember(shown) { shown.map { it.toRow() } }
     val listState = rememberLazyListState()
@@ -119,22 +154,20 @@ fun SyncScreen(vm: MainViewModel) {
                         style = MaterialTheme.typography.titleMedium,
                     )
                     if (library.isNotEmpty()) {
-                        ChoiceRow(
-                            "Filter by",
-                            listOf("Nothing" to "", "Artist" to "artist", "Album" to "album", "Genre" to "genre", "Year" to "year"),
-                            filterBy,
-                        ) { filterBy = it; filterValue = "" }
-                        if (filterBy.isNotEmpty()) {
-                            val values = remember(library, filterBy) {
-                                library.groupingBy { valueOf(it, filterBy) }.eachCount().entries
-                                    .sortedWith(compareBy({ it.key == "Unknown" }, { it.key.lowercase() }))
-                            }
-                            ChoiceRow(
-                                filterBy.replaceFirstChar { it.uppercase() },
-                                listOf("All" to "") + values.map { "${it.key} · ${it.value}" to it.key },
-                                filterValue,
-                            ) { filterValue = it }
+                        tags.forEach { by ->
+                            ChoiceButton(
+                                by.replaceFirstChar { it.uppercase() },
+                                current(by).ifEmpty { "All" },
+                            ) { picking = by }
                         }
+                        if (tags.any { current(it).isNotEmpty() }) {
+                            OutlinedButton(onClick = { tags.forEach { set(it, "") } }, modifier = Modifier.fillMaxWidth()) { Text("Clear all filters") }
+                        }
+                        ChoiceRow(
+                            "Sort by",
+                            listOf("Newest first" to "added", "Title" to "title", "Artist" to "artist", "Album" to "album", "Year" to "year", "Genre" to "genre"),
+                            sortBy,
+                        ) { sortBy = it }
                         Button(onClick = { vm.player.shuffleAll(rows) }, enabled = rows.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
                             Icon(Icons.Default.Shuffle, null); Spacer(Modifier.size(8.dp)); Text("Shuffle these")
                         }
@@ -183,8 +216,13 @@ private fun SyncSettings(vm: MainViewModel, channelTitle: String?) {
         }
         DeletionSyncOptions(vm)
         OutlinedButton(onClick = { vm.findDuplicates() }, enabled = channelTitle != null, modifier = Modifier.fillMaxWidth()) { Text("Find duplicates") }
+        val busy by vm.missingBusy.collectAsStateWithLifecycle()
+        OutlinedButton(onClick = { vm.findMissing() }, enabled = channelTitle != null && !busy, modifier = Modifier.fillMaxWidth()) {
+            Text(if (busy) "Comparing…" else "Missing from channel")
+        }
     }
     DuplicatesDialog(vm, channelTitle)
+    MissingDialog(vm)
 }
 
 @Composable
@@ -218,4 +256,85 @@ fun formatSpeed(bytesPerSec: Long): String = when {
     bytesPerSec <= 0 -> "—"
     bytesPerSec >= 1L shl 20 -> "%.1f MB/s".format(bytesPerSec / (1L shl 20).toDouble())
     else -> "${bytesPerSec / 1024} KB/s"
+}
+
+/** A row like ChoiceRow, but opens a searchable list instead of a short menu. */
+@Composable
+private fun ChoiceButton(label: String, value: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, modifier = Modifier.weight(1f))
+        Text(value, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.4f, fill = false))
+        Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.primary)
+    }
+}
+
+/** Picks one value of a tag, with a search field for long lists like artists. */
+@Composable
+private fun FilterPicker(title: String, values: List<Pair<String, Int>>, onPick: (String) -> Unit, onClose: () -> Unit) {
+    var q by remember { mutableStateOf("") }
+    val shown = remember(values, q) { values.filter { q.isBlank() || it.first.contains(q.trim(), ignoreCase = true) } }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = q, onValueChange = { q = it }, singleLine = true,
+                    placeholder = { Text("Search") }, leadingIcon = { Icon(Icons.Default.Search, null) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                    item {
+                        Text("All", Modifier.fillMaxWidth().clickable { onPick("") }.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.primary)
+                    }
+                    items(shown, key = { it.first }) { (v, n) ->
+                        Row(Modifier.fillMaxWidth().clickable { onPick(v) }.padding(vertical = 12.dp)) {
+                            Text(v, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text("$n", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
+}
+
+/** Lists every song in the folder that isn't a post of its own in the channel, grouped by reason. */
+@Composable
+private fun MissingDialog(vm: MainViewModel) {
+    val report by vm.missing.collectAsStateWithLifecycle()
+    val r = report ?: return
+    val groups = listOf(
+        "Not uploaded yet (the next sync posts them; if they stay here, the upload failed)" to r.notUploaded,
+        "In hidden folders or hidden files (names starting with a dot), skipped by sync" to r.hidden,
+        "Other file types sync doesn't treat as music" to r.otherFormats,
+        "CUE sheets (Poweramp counts each track inside the big file; the channel has the file once)" to r.cueSheets,
+        "Exact copies of a song already posted (one post covers them)" to r.sharedPosts,
+    ).filter { it.second.isNotEmpty() }
+    AlertDialog(
+        onDismissRequest = { vm.missing.value = null },
+        title = { Text("Folder vs channel") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                item {
+                    Text("Songs in the folder: ${r.folderSongs}\nSongs in the channel: ${r.channelSongs}", style = MaterialTheme.typography.bodyMedium)
+                    if (groups.isEmpty()) Text("Every song in the folder has its own post.", Modifier.padding(top = 8.dp))
+                }
+                groups.forEach { (title, paths) ->
+                    item {
+                        Text("$title · ${paths.size}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
+                    }
+                    items(paths.take(300), key = { title.take(8) + it }) { p ->
+                        Text(p, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp))
+                    }
+                    if (paths.size > 300) item { Text("…and ${paths.size - 300} more", style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { vm.missing.value = null }) { Text("Close") } },
+    )
 }
