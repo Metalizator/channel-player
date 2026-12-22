@@ -110,10 +110,61 @@ class Telegram(
         scope.launch {
             client.authorizationStateUpdates.collect { onState(it.authorizationState) }
         }
+        watchNetwork()
         scope.launch {
             client.setLogVerbosityLevel(1)
             (client.getAuthorizationState() as? TdlResult.Success)?.let { onState(it.result) }
         }
+    }
+
+    /**
+     * Tells TDLib about network changes, as Telegram's own apps do. Without this, after the phone
+     * switches networks or the app comes back from the background, TDLib can keep waiting on a dead
+     * connection, so photos and songs load forever until the app is restarted.
+     */
+    private fun watchNetwork() {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        try {
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: android.net.Network) { nudgeNetwork() }
+                override fun onLost(network: android.net.Network) {
+                    scope.launch { client.setNetworkType(dev.g000sha256.tdl.dto.NetworkTypeNone()) }
+                }
+                override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                    val wifi = caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                    if (wifi != lastWifi) nudgeNetwork()
+                }
+            })
+        } catch (e: Exception) {
+            Log.w("Telegram", "network callback failed", e)
+        }
+        // Coming back to the app: reconnect right away instead of waiting for TDLib to notice.
+        scope.launch(kotlinx.coroutines.Dispatchers.Main) {
+            androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.addObserver(object : androidx.lifecycle.DefaultLifecycleObserver {
+                private var stoppedAt = 0L
+                override fun onStop(owner: androidx.lifecycle.LifecycleOwner) { stoppedAt = System.currentTimeMillis() }
+                override fun onStart(owner: androidx.lifecycle.LifecycleOwner) {
+                    if (stoppedAt > 0 && System.currentTimeMillis() - stoppedAt > 20_000) nudgeNetwork()
+                }
+            })
+        }
+    }
+
+    @Volatile private var lastWifi: Boolean? = null
+
+    /** Re-sends the current network type, which makes TDLib drop stale connections and reconnect. */
+    fun nudgeNetwork() {
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+        val type = when {
+            caps == null -> dev.g000sha256.tdl.dto.NetworkTypeNone()
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                dev.g000sha256.tdl.dto.NetworkTypeWiFi()
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> dev.g000sha256.tdl.dto.NetworkTypeMobile()
+            else -> dev.g000sha256.tdl.dto.NetworkTypeOther()
+        }
+        lastWifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+        scope.launch { client.setNetworkType(type) }
     }
 
     private suspend fun onState(state: AuthState0) {
@@ -341,10 +392,21 @@ class Telegram(
         val id = file.id
         var waited = 0L
         var lastAsk = -10_000L
+        var lastSize = -1L
+        var stalledSince = 0L
         while (waited < timeoutMs) {
             val f = (client.getFile(id) as? TdlResult.Success)?.result ?: return null
             if (f.local.isDownloadingCompleted && f.local.path.isNotBlank()) return f.local.path
-            if (!f.local.isDownloadingActive && waited - lastAsk >= 2_000) {
+            // A download can stay "active" without moving, for example after the app was in the background
+            // and its connection went stale. If nothing arrives for a while, cancel it and start it again.
+            if (f.local.downloadedSize != lastSize) { lastSize = f.local.downloadedSize; stalledSince = waited }
+            if (f.local.isDownloadingActive && waited - stalledSince >= 6_000 && waited - lastAsk >= 6_000) {
+                client.cancelDownloadFile(id, false)
+                nudgeNetwork()
+                client.downloadFile(id, priority, 0, 0, false)
+                lastAsk = waited
+                stalledSince = waited
+            } else if (!f.local.isDownloadingActive && waited - lastAsk >= 2_000) {
                 client.downloadFile(id, priority, 0, 0, false)
                 lastAsk = waited
             }
