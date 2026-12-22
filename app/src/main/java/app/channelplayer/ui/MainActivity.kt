@@ -16,8 +16,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -55,12 +61,18 @@ class MainActivity : ComponentActivity() {
 private fun Root(vm: MainViewModel) {
     val auth by vm.auth.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
-    val snackbar = remember { SnackbarHostState() }
+    // A short message at the top. It lets taps through, so buttons under it (like Save in the
+    // photo viewer) keep working while it shows.
+    var shown by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    var counter by remember { mutableIntStateOf(0) }
     LaunchedEffect(toast) {
-        toast?.let {
-            snackbar.showSnackbar(it)
-            vm.toast.value = null
-        }
+        val t = toast ?: return@LaunchedEffect
+        counter++
+        shown = counter to t
+        vm.toast.value = null
+    }
+    LaunchedEffect(shown) {
+        if (shown != null) { kotlinx.coroutines.delay(2500); shown = null }
     }
     Box(Modifier.fillMaxSize()) {
         when (auth) {
@@ -68,6 +80,21 @@ private fun Root(vm: MainViewModel) {
             AuthState.Loading, AuthState.LoggingOut, AuthState.Closed -> LoadingScreen(vm)
             else -> AuthScreen(vm, auth)
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).safeDrawingPadding())
+        androidx.compose.animation.AnimatedVisibility(
+            visible = shown != null,
+            enter = androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            var last by remember { mutableStateOf("") }
+            shown?.let { last = it.second }
+            Box(
+                Modifier
+                    .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.92f), androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                Text(last, color = MaterialTheme.colorScheme.inverseOnSurface, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
     }
 }
