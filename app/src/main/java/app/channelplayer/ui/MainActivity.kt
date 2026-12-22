@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
 private fun Root(vm: MainViewModel) {
     val auth by vm.auth.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
-    // A short message at the top. It lets taps through, so buttons under it (like Save in the
+    // A short message near the bottom, above the mini player. It lets taps through, so buttons under it (like Save in the
     // photo viewer) keep working while it shows.
     var shown by remember { mutableStateOf<Pair<Int, String>?>(null) }
     var counter by remember { mutableIntStateOf(0) }
@@ -84,7 +84,7 @@ private fun Root(vm: MainViewModel) {
             visible = shown != null,
             enter = androidx.compose.animation.fadeIn(),
             exit = androidx.compose.animation.fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(start = 16.dp, end = 16.dp, bottom = 96.dp),
         ) {
             var last by remember { mutableStateOf("") }
             shown?.let { last = it.second }
