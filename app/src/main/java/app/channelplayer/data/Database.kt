@@ -122,6 +122,9 @@ interface TrackDao {
     @Query("SELECT miniThumb FROM tracks WHERE chatId = :chatId AND messageId = :messageId")
     suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray?
 
+    @Query("SELECT chatId || ':' || messageId FROM tracks WHERE miniThumb IS NULL OR length(miniThumb) = 0")
+    suspend fun keysWithoutCover(): List<String>
+
     @Query("SELECT messageId FROM tracks WHERE chatId = :chatId AND miniThumb IS NULL")
     suspend fun withoutThumb(chatId: Long): List<Long>
 
@@ -417,6 +420,9 @@ interface TagDao {
             "WHERE t.chatId = :chatId ORDER BY t.date DESC, t.messageId DESC"
     )
     fun library(chatId: Long): Flow<List<TaggedTrack>>
+
+    @Query("SELECT * FROM track_tags")
+    fun all(): Flow<List<TagEntity>>
 }
 
 /** A playlist brought in from Poweramp or an M3U file. [keys] are the matched track keys, one per line, in order. */
@@ -483,12 +489,28 @@ interface MediaPlaylistDao {
     suspend fun delete(kind: String, name: String)
 }
 
+/** A song already copied to the phone for a channel saved there (so a deleted file isn't copied again). */
+@Entity(tableName = "phone_copies", primaryKeys = ["chatId", "messageId"])
+data class PhoneCopyEntity(val chatId: Long, val messageId: Long, val name: String, val time: Long)
+
+@Dao
+interface PhoneCopyDao {
+    @Upsert
+    suspend fun upsert(e: PhoneCopyEntity)
+
+    @Query("SELECT messageId FROM phone_copies WHERE chatId = :chatId")
+    suspend fun done(chatId: Long): List<Long>
+
+    @Query("DELETE FROM phone_copies WHERE chatId = :chatId")
+    suspend fun clear(chatId: Long)
+}
+
 @Database(
     entities = [
         TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class, PhotoEntity::class,
-        SyncEntity::class, PlaylistEntity::class, TagEntity::class, MediaPlaylistEntity::class,
+        SyncEntity::class, PlaylistEntity::class, TagEntity::class, MediaPlaylistEntity::class, PhoneCopyEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -501,6 +523,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun playlists(): PlaylistDao
     abstract fun tags(): TagDao
     abstract fun mediaPlaylists(): MediaPlaylistDao
+    abstract fun phoneCopies(): PhoneCopyDao
 
     companion object {
         /** Adds the videos table. Channels that finished scanning continue with the new video phase. */
@@ -592,9 +615,19 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Songs copied to the phone for channels saved there. */
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `phone_copies` (`chatId` INTEGER NOT NULL, `messageId` INTEGER NOT NULL, " +
+                        "`name` TEXT NOT NULL, `time` INTEGER NOT NULL, PRIMARY KEY(`chatId`, `messageId`))"
+                )
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
                 .build()
     }
 }

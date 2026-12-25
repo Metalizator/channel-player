@@ -147,6 +147,10 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
                             preloadMenu = false
                             vm.addToPlaylistKey.value = "music" to id
                         })
+                        if (!now.isVideo) DropdownMenuItem(text = { Text("Change cover…") }, onClick = {
+                            preloadMenu = false
+                            vm.coverFor.value = Triple(id, now.artist, now.title)
+                        })
                         DropdownMenuItem(text = { Text("Save this track to Music") }, onClick = {
                             preloadMenu = false
                             val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(id)
@@ -286,11 +290,16 @@ private fun NeighbourLine(label: String, title: String?, onClick: () -> Unit) {
 private fun Cover(vm: MainViewModel, now: NowPlaying) {
     val key = now.mediaId
     // Best available: cover inside the audio file, then the post's cover, then the tiny preview.
-    val image by produceState<ImageBitmap?>(null, key, now.artworkData, now.artworkPath) {
+    val coverVersion by vm.coverVersion.collectAsStateWithLifecycle()
+    val image by produceState<ImageBitmap?>(null, key, now.artworkData, now.artworkPath, coverVersion) {
         val data = now.artworkData
         val path = now.artworkPath
+        val isSong = key != null && !app.channelplayer.playback.isVideoKey(key)
+        if (isSong && vm.isCoverRemoved(key!!)) { value = null; return@produceState }
+        val custom = if (isSong) { val (ch, m) = app.channelplayer.playback.parseMediaKey(key!!); vm.coverPath(ch, m)?.takeIf { vm.hasCustomCover(key) } } else null
         value = withContext(Dispatchers.IO) {
-            data?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+            custom?.let { BitmapFactory.decodeFile(it) }
+                ?: data?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
                 ?: path?.let { BitmapFactory.decodeFile(it) }
         }?.asImageBitmap()
         if (value == null && key != null) {

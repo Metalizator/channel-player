@@ -57,6 +57,7 @@ data class QueueEntry(val index: Int, val mediaId: String, val title: String, va
 
 /** The app's connection to [PlaybackService]. */
 class PlayerConnection(context: Context) {
+    private val appContext = context.applicationContext
 
     var controller: MediaController? = null
         private set
@@ -230,6 +231,20 @@ class PlayerConnection(context: Context) {
     }
 
     fun pause() = withController { it.pause() }
+
+    /** Shows the song's cover chosen in the app (or no cover) in the notification and Now Playing. */
+    fun refreshArtwork() = withController { c ->
+        val item = c.currentMediaItem ?: return@withController
+        val big = app.channelplayer.data.CustomCovers.bigPath(appContext, item.mediaId)
+        val md = item.mediaMetadata.buildUpon()
+        if (big != null) {
+            val f = java.io.File(big)
+            md.setArtworkData(f.readBytes(), MediaMetadata.PICTURE_TYPE_FRONT_COVER).setArtworkUri(android.net.Uri.fromFile(f))
+        } else {
+            md.setArtworkData(null, null).setArtworkUri(null)
+        }
+        c.replaceMediaItem(c.currentMediaItemIndex, item.buildUpon().setMediaMetadata(md.build()).build())
+    }
 
     /** Pause when the current item ends instead of moving on (or cancel that). */
     fun stopAfterCurrent(on: Boolean) = withController {

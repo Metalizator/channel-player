@@ -183,6 +183,44 @@ class Prefs(context: Context) {
         _pinnedPlaylists.value = value
     }
 
+    // ---------- Saving other channels to the phone (one way: channel → phone) ----------
+
+    /** The folder picked once in Android's folder picker; each channel gets its own folder inside it. */
+    var phoneParent: String?
+        get() = sp.getString("phone_parent", null)
+        set(value) = sp.edit().putString("phone_parent", value).apply()
+
+    /** A channel saved to the phone: its folder (a document id inside [phoneParent]), all songs or only new ones. */
+    data class PhoneCopy(val chatId: Long, val folderId: String, val allSongs: Boolean, val since: Int)
+
+    private fun readPhoneCopies(): Map<Long, PhoneCopy> =
+        (sp.getStringSet("phone_copies", emptySet()) ?: emptySet()).mapNotNull { line ->
+            val p = line.split('|')
+            if (p.size < 4) null else p[0].toLongOrNull()?.let { PhoneCopy(it, p[1], p[2] == "1", p[3].toIntOrNull() ?: 0) }
+        }.associateBy { it.chatId }
+
+    private val _phoneCopies = MutableStateFlow(readPhoneCopies())
+    val phoneCopies: StateFlow<Map<Long, PhoneCopy>> = _phoneCopies
+
+    fun setPhoneCopy(copy: PhoneCopy?, chatId: Long) {
+        val now = _phoneCopies.value.toMutableMap()
+        if (copy == null) now.remove(chatId) else now[chatId] = copy
+        sp.edit().putStringSet("phone_copies", now.values.map { "${it.chatId}|${it.folderId}|${if (it.allSongs) 1 else 0}|${it.since}" }.toSet()).apply()
+        _phoneCopies.value = now
+    }
+
+    private val _phoneHintOff = MutableStateFlow(
+        (sp.getStringSet("phone_hint_off", emptySet()) ?: emptySet()).mapNotNull { it.toLongOrNull() }.toSet()
+    )
+    /** Channels where "This channel isn't saved to your phone" was closed. */
+    val phoneHintOff: StateFlow<Set<Long>> = _phoneHintOff
+
+    fun hidePhoneHint(chatId: Long) {
+        val now = _phoneHintOff.value + chatId
+        sp.edit().putStringSet("phone_hint_off", now.map { it.toString() }.toSet()).apply()
+        _phoneHintOff.value = now
+    }
+
     private val _theme = MutableStateFlow(sp.getInt("theme", 0))
     /** Which neon theme the app uses (see NeonTheme). */
     val theme: StateFlow<Int> = _theme

@@ -230,8 +230,26 @@ class PlaybackService : MediaSessionService() {
      * A cover embedded in the audio file itself is picked up by the player automatically.
      */
     private fun attachTelegramCover(player: ExoPlayer, item: MediaItem) {
-        if (item.mediaMetadata.artworkUri != null) return
         val container = application.container
+        // A cover the user chose in the app wins over the post's cover and the one inside the file.
+        val custom = app.channelplayer.data.CustomCovers.bigPath(application, item.mediaId)
+        if (custom != null) {
+            if (item.mediaMetadata.artworkUri?.path == custom) return
+            container.scope.launch {
+                val bytes = withContext(Dispatchers.IO) { runCatching { File(custom).readBytes() }.getOrNull() } ?: return@launch
+                withContext(Dispatchers.Main) {
+                    val current = player.currentMediaItem ?: return@withContext
+                    if (current.mediaId != item.mediaId) return@withContext
+                    val md = current.mediaMetadata.buildUpon()
+                        .setArtworkData(bytes, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                        .setArtworkUri(Uri.fromFile(File(custom)))
+                        .build()
+                    player.replaceMediaItem(player.currentMediaItemIndex, current.buildUpon().setMediaMetadata(md).build())
+                }
+            }
+            return
+        }
+        if (item.mediaMetadata.artworkUri != null) return
         val extras = item.mediaMetadata.extras ?: return
         val chatId = extras.getLong("chatId")
         val messageId = extras.getLong("messageId")

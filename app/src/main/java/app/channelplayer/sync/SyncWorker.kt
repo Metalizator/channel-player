@@ -29,7 +29,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
     override suspend fun doWork(): Result {
         val c = (applicationContext as android.app.Application).container
-        if (!c.prefs.syncEnabled && !inputData.getBoolean(KEY_MANUAL, false)) return Result.success()
+        if (!c.prefs.syncEnabled && c.prefs.phoneCopies.value.isEmpty() && !inputData.getBoolean(KEY_MANUAL, false)) return Result.success()
         if (c.prefs.syncPaused) return Result.success()
         // Show a notification while syncing, so Android lets a long upload or download finish.
         try {
@@ -90,7 +90,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         /** Starts or stops the hourly background sync to match the settings. */
         fun schedule(context: Context, prefs: Prefs) {
             val wm = WorkManager.getInstance(context)
-            if (!prefs.syncEnabled) {
+            if (!prefs.syncEnabled && prefs.phoneCopies.value.isEmpty()) {
                 wm.cancelUniqueWork(PERIODIC)
                 return
             }

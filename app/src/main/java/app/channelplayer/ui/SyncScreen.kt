@@ -55,54 +55,9 @@ fun SyncScreen(vm: MainViewModel) {
     vm.syncSettingsChanged.collectAsStateWithLifecycle().value
     val status by vm.syncStatus.collectAsStateWithLifecycle()
     val channels by vm.channels.collectAsStateWithLifecycle()
-    val library by vm.syncLibrary.collectAsStateWithLifecycle()
-    val now by vm.player.state.collectAsStateWithLifecycle()
     val prefs = vm.prefs
     val chosen = channels.firstOrNull { it.chatId == prefs.syncChat }
     var showSettings by rememberSaveable { mutableStateOf(prefs.syncFolder == null || chosen == null) }
-    // One value per tag; all set filters apply together.
-    var fArtist by rememberSaveable { mutableStateOf("") }
-    var fAlbum by rememberSaveable { mutableStateOf("") }
-    var fGenre by rememberSaveable { mutableStateOf("") }
-    var fYear by rememberSaveable { mutableStateOf("") }
-    var sortBy by rememberSaveable { mutableStateOf("added") }
-    var picking by rememberSaveable { mutableStateOf("") }
-
-    fun valueOf(t: app.channelplayer.data.TaggedTrack, by: String): String = when (by) {
-        "artist" -> t.artist
-        "album" -> t.album.orEmpty()
-        "genre" -> t.genre.orEmpty()
-        "year" -> t.year.orEmpty()
-        else -> ""
-    }.ifBlank { "Unknown" }
-    fun current(by: String) = when (by) { "artist" -> fArtist; "album" -> fAlbum; "genre" -> fGenre; else -> fYear }
-    fun set(by: String, v: String) { when (by) { "artist" -> fArtist = v; "album" -> fAlbum = v; "genre" -> fGenre = v; else -> fYear = v } }
-    val tags = listOf("artist", "album", "genre", "year")
-    fun matches(t: app.channelplayer.data.TaggedTrack, except: String?) =
-        tags.all { by -> by == except || current(by).isEmpty() || valueOf(t, by) == current(by) }
-
-    val shown = remember(library, fArtist, fAlbum, fGenre, fYear, sortBy) {
-        val list = library.filter { matches(it, null) }
-        val unknownLast = { v: String? -> v.isNullOrBlank() }
-        when (sortBy) {
-            "title" -> list.sortedBy { it.title.lowercase() }
-            "artist" -> list.sortedWith(compareBy({ it.artist.isBlank() }, { it.artist.lowercase() }, { it.album.orEmpty().lowercase() }, { it.title.lowercase() }))
-            "album" -> list.sortedWith(compareBy({ unknownLast(it.album) }, { it.album.orEmpty().lowercase() }, { it.title.lowercase() }))
-            "year" -> list.sortedWith(compareBy({ unknownLast(it.year) }, { it.year.orEmpty() }, { it.album.orEmpty().lowercase() }))
-            "genre" -> list.sortedWith(compareBy({ unknownLast(it.genre) }, { it.genre.orEmpty().lowercase() }, { it.artist.lowercase() }))
-            else -> list
-        }
-    }
-    if (picking.isNotEmpty()) {
-        val by = picking
-        val values = remember(library, by, fArtist, fAlbum, fGenre, fYear) {
-            library.filter { matches(it, by) }.groupingBy { valueOf(it, by) }.eachCount().entries
-                .sortedWith(compareBy({ it.key == "Unknown" }, { it.key.lowercase() }))
-                .map { it.key to it.value }
-        }
-        FilterPicker(by.replaceFirstChar { it.uppercase() }, values, onPick = { set(by, it); picking = "" }, onClose = { picking = "" })
-    }
-    val rows = remember(shown) { shown.map { it.toRow() } }
     val listState = rememberLazyListState()
 
     Box(Modifier.fillMaxSize()) {
@@ -115,7 +70,7 @@ fun SyncScreen(vm: MainViewModel) {
                             "and new songs in the channel are downloaded into the folder. Nothing is ever deleted on either side. " +
                             "If a file with the same name is on both sides, the phone's file is kept.\n\n" +
                             "Pause lets the files being copied finish, then stops until you tap Resume. Progress is saved after " +
-                            "every file.\n\nAlbum, genre and year come from the tags inside the phone's copies of your songs.",
+                            "every file.\n\nAlbum, genre and year (for Music's filters) come from the tags inside the phone's copies of your songs.",
                     )
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -148,34 +103,12 @@ fun SyncScreen(vm: MainViewModel) {
                     }
                     TextButtonRow(if (showSettings) "Hide sync settings" else "Sync settings", showSettings) { showSettings = !showSettings }
                     if (showSettings) SyncSettings(vm, chosen?.title)
-                    HorizontalDivider()
-                    Text(
-                        if (chosen == null) "Choose a channel to see its songs here" else "Songs in ${vm.channelName(chosen)} · ${shown.size}",
-                        style = MaterialTheme.typography.titleMedium,
+                    if (chosen != null) Text(
+                        "The songs of ${vm.channelName(chosen)} are in Music: pick it in the Channel list there.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (library.isNotEmpty()) {
-                        tags.forEach { by ->
-                            ChoiceButton(
-                                by.replaceFirstChar { it.uppercase() },
-                                current(by).ifEmpty { "All" },
-                            ) { picking = by }
-                        }
-                        if (tags.any { current(it).isNotEmpty() }) {
-                            OutlinedButton(onClick = { tags.forEach { set(it, "") } }, modifier = Modifier.fillMaxWidth()) { Text("Clear all filters") }
-                        }
-                        ChoiceRow(
-                            "Sort by",
-                            listOf("Newest first" to "added", "Title" to "title", "Artist" to "artist", "Album" to "album", "Year" to "year", "Genre" to "genre"),
-                            sortBy,
-                        ) { sortBy = it }
-                        Button(onClick = { vm.player.shuffleAll(rows) }, enabled = rows.isNotEmpty(), modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.Shuffle, null); Spacer(Modifier.size(8.dp)); Text("Shuffle these")
-                        }
-                    }
                 }
-            }
-            itemsIndexed(rows, key = { _, t -> "s" + t.key }) { i, t ->
-                TrackItem(vm, t, playing = now.mediaId == t.key, onClick = { vm.playFrom(rows, i) })
             }
             item { Spacer(Modifier.height(88.dp)) }
         }
@@ -256,51 +189,6 @@ fun formatSpeed(bytesPerSec: Long): String = when {
     bytesPerSec <= 0 -> "—"
     bytesPerSec >= 1L shl 20 -> "%.1f MB/s".format(bytesPerSec / (1L shl 20).toDouble())
     else -> "${bytesPerSec / 1024} KB/s"
-}
-
-/** A row like ChoiceRow, but opens a searchable list instead of a short menu. */
-@Composable
-private fun ChoiceButton(label: String, value: String, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, modifier = Modifier.weight(1f))
-        Text(value, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1.4f, fill = false))
-        Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.primary)
-    }
-}
-
-/** Picks one value of a tag, with a search field for long lists like artists. */
-@Composable
-private fun FilterPicker(title: String, values: List<Pair<String, Int>>, onPick: (String) -> Unit, onClose: () -> Unit) {
-    var q by remember { mutableStateOf("") }
-    val shown = remember(values, q) { values.filter { q.isBlank() || it.first.contains(q.trim(), ignoreCase = true) } }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(title) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = q, onValueChange = { q = it }, singleLine = true,
-                    placeholder = { Text("Search") }, leadingIcon = { Icon(Icons.Default.Search, null) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                    item {
-                        Text("All", Modifier.fillMaxWidth().clickable { onPick("") }.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.primary)
-                    }
-                    items(shown, key = { it.first }) { (v, n) ->
-                        Row(Modifier.fillMaxWidth().clickable { onPick(v) }.padding(vertical = 12.dp)) {
-                            Text(v, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text("$n", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
-    )
 }
 
 /** Lists every song in the folder that isn't a post of its own in the channel, grouped by reason. */

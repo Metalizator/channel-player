@@ -159,6 +159,7 @@ fun MainScreen(vm: MainViewModel) {
     }
 
     PinnedPostsDialog(vm)
+    ChangeCoverDialog(vm)
     val chList by vm.channels.collectAsStateWithLifecycle()
     val linkTab by vm.openTab.collectAsStateWithLifecycle()
     LaunchedEffect(linkTab) { linkTab?.let { tab = it; vm.openTab.value = null } }
@@ -253,7 +254,7 @@ fun MainScreen(vm: MainViewModel) {
                     UpdateBanner(vm)
                     when (tab) {
                         TAB_SYNC -> SyncScreen(vm)
-                        0 -> LibraryScreen(vm, libraryListState, onGoToChannels = { tab = 1 })
+                        0 -> LibraryScreen(vm, libraryListState, onGoToChannels = { tab = 1 }, onOpenSync = { tab = TAB_SYNC })
                         1 -> ChannelsScreen(vm)
                         3 -> VideosScreen(vm, videosGridState)
                         4 -> PhotosScreen(vm, photosGridState, onOpen = { photoViewerIndex = it })
@@ -303,7 +304,7 @@ private fun DrawerItem(label: String, icon: androidx.compose.ui.graphics.vector.
 }
 
 @Composable
-private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToChannels: () -> Unit) {
+private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToChannels: () -> Unit, onOpenSync: () -> Unit) {
     val tracks by vm.tracks.collectAsStateWithLifecycle()
     val query by vm.query.collectAsStateWithLifecycle()
     val channels by vm.channels.collectAsStateWithLifecycle()
@@ -339,6 +340,15 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (playlist == null) ChannelDropdown(vm, channels.associate { it.chatId to it.trackCount }, total)
+                MusicFilterButton(vm)
+                val copies by vm.phoneCopies.collectAsStateWithLifecycle()
+                val hintOff by vm.phoneHintOff.collectAsStateWithLifecycle()
+                vm.syncSettingsChanged.collectAsStateWithLifecycle().value
+                when {
+                    filter == 0L || playlist != null -> {}
+                    filter == vm.prefs.syncChat -> SyncBar(vm, onOpenSync)
+                    filter !in copies && filter !in hintOff -> PhoneHint(vm, filter)
+                }
             }
         }
     Box(Modifier.fillMaxSize()) {
@@ -440,6 +450,7 @@ fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> U
             DropdownMenuItem(text = { Text("Preload (download now)") }, onClick = { menu = false; vm.preload(t) })
             DropdownMenuItem(text = { Text("Save to Music") }, onClick = { menu = false; vm.saveTrack(t) })
             DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { menu = false; vm.addToPlaylistKey.value = "music" to t.key })
+            DropdownMenuItem(text = { Text("Change cover…") }, onClick = { menu = false; vm.coverFor.value = Triple(t.key, t.artist, t.displayTitle) })
             vm.playlist.value?.let { pl ->
                 DropdownMenuItem(text = { Text("Remove from this playlist") }, onClick = { menu = false; vm.removeFromPlaylist("music", pl, t.key) })
             }
@@ -449,7 +460,8 @@ fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> U
 
 @Composable
 fun Thumb(vm: MainViewModel, t: TrackRow, modifier: Modifier) {
-    val bitmap by produceState<ImageBitmap?>(null, t.key) {
+    val coverVersion by vm.coverVersion.collectAsStateWithLifecycle()
+    val bitmap by produceState<ImageBitmap?>(null, t.key, coverVersion) {
         value = vm.miniThumb(t)?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
     }
     Box(

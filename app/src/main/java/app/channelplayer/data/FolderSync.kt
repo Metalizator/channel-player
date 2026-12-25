@@ -140,7 +140,13 @@ class FolderSync(
     private suspend fun runLocked(manual: Boolean): Boolean {
         val meter = startSpeedMeter()
         try {
-            return runSteps(manual)
+            // The backup folder sync runs when set up (automatically only if auto sync is on);
+            // channels saved to the phone are copied after it.
+            val hasMain = prefs.syncFolder != null && prefs.syncChat != 0L && (manual || prefs.syncEnabled)
+            val main = if (hasMain) runSteps(manual) else true
+            if (stopRequested.get() || prefs.syncPaused) return main
+            val copies = runPhoneCopies()
+            return main && copies
         } finally {
             meter.cancel()
             ourFiles.clear()
@@ -770,14 +776,106 @@ class FolderSync(
         return "$base.$ext".replace(Regex("[\\\\/:*?\"<>|]"), "_")
     }
 
+    // ---------- Other channels saved to the phone (one way: channel → phone) ----------
+
+    /** Copies the songs of every channel saved to the phone into its own folder. Never posts or deletes anything. */
+    private suspend fun runPhoneCopies(): Boolean {
+        stopRequested.set(false)
+        val copies = prefs.phoneCopies.value.values.toList()
+        if (copies.isEmpty()) return true
+        val parent = prefs.phoneParent?.let(Uri::parse) ?: return true
+        if (!hasFolderAccess(parent)) {
+            finish("The app lost access to the folder for channels saved to the phone. Turn Save to phone off and on again.")
+            return true
+        }
+        withTimeoutOrNull(60_000) { library.waitUntilSignedIn() } ?: return false
+        var copied = 0
+        var failed = 0
+        fun summary() = "Saved $copied songs from other channels to the phone" + (if (failed > 0) " ($failed failed, tried again next time)" else "") + "."
+        for (cp in copies) {
+            val done = db.phoneCopies().done(cp.chatId).toHashSet()
+            val folderUri = DocumentsContract.buildDocumentUriUsingTree(parent, cp.folderId)
+            val names = withContext(Dispatchers.IO) { childNames(parent, cp.folderId) }
+            val title = db.channels().get(cp.chatId)?.title ?: "a channel"
+            val todo = db.tracks().allFor(cp.chatId)
+                .filter { it.messageId !in done && (cp.allSongs || it.date >= cp.since) }
+                .sortedBy { it.date }
+            for ((i, t) in todo.withIndex()) {
+                if (stopRequested.get()) return true.also { finish(summary() + " Paused. Tap Resume to continue.") }
+                if (!networkAllowed()) return false.also { finish(summary() + " Waiting for Wi-Fi.") }
+                if (freeBytes() < t.sizeBytes * 2 + 300L * 1024 * 1024) return true.also { finish(summary() + " Stopped: the phone is almost out of space.") }
+                val name = fileNameFor(t)
+                if (name.lowercase() in names) {
+                    db.phoneCopies().upsert(PhoneCopyEntity(cp.chatId, t.messageId, name, System.currentTimeMillis()))
+                    continue
+                }
+                say("Saving $title to the phone: ${i + 1} of ${todo.size}")
+                val got = download(parent, t, name, folderUri)
+                if (got != null) {
+                    db.phoneCopies().upsert(PhoneCopyEntity(cp.chatId, t.messageId, got, System.currentTimeMillis()))
+                    names += got.lowercase()
+                    copied++
+                } else failed++
+            }
+        }
+        if (copied > 0 || failed > 0) finish(summary())
+        return true
+    }
+
+    private fun childNames(tree: Uri, docId: String): HashSet<String> {
+        val out = HashSet<String>()
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+        context.contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+            while (c.moveToNext()) c.getString(0)?.let { out += it.lowercase() }
+        }
+        return out
+    }
+
+    /**
+     * Makes (or finds) the folder for a channel saved to the phone, inside the picked parent folder.
+     * Returns its document id, or an error to show.
+     */
+    fun phoneFolderFor(parent: Uri, channelTitle: String): Result<String> = runCatching {
+        val parentId = DocumentsContract.getTreeDocumentId(parent)
+        val backupId = prefs.syncFolder?.let { runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(it)) }.getOrNull() }
+        if (backupId != null && (parentId == backupId || parentId.startsWith("$backupId/"))) {
+            throw IllegalArgumentException("That folder is your backup folder or inside it, so its songs would be posted to your backup channel. Pick a folder outside it.")
+        }
+        val name = channelTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "Channel" }
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(parent, parentId)
+        val existing = context.contentResolver.query(
+            children,
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE),
+            null, null, null,
+        )?.use { c ->
+            var found: String? = null
+            while (c.moveToNext()) if (c.getString(1) == name && c.getString(2) == DocumentsContract.Document.MIME_TYPE_DIR) found = c.getString(0)
+            found
+        }
+        val id = existing ?: run {
+            val dir = DocumentsContract.createDocument(
+                context.contentResolver,
+                DocumentsContract.buildDocumentUriUsingTree(parent, parentId),
+                DocumentsContract.Document.MIME_TYPE_DIR,
+                name,
+            ) ?: throw IllegalStateException("Couldn't create the folder $name.")
+            DocumentsContract.getDocumentId(dir)
+        }
+        if (backupId != null && (id == backupId || id.startsWith("$backupId/") || backupId.startsWith("$id/"))) {
+            throw IllegalArgumentException("The folder $name overlaps your backup folder. Pick another place.")
+        }
+        if (prefs.phoneCopies.value.values.any { it.folderId == id }) throw IllegalArgumentException("Another channel already uses the folder $name.")
+        id
+    }
+
     /** Downloads one track and writes it into the folder. Returns its path inside the folder, or null. */
-    private suspend fun download(tree: Uri, t: TrackEntity, name: String): String? {
+    private suspend fun download(tree: Uri, t: TrackEntity, name: String, parentDoc: Uri? = null): String? {
         return try {
             val file = telegram.audioFile(t.chatId, t.messageId)
             ourFiles[file.id] = file.local.downloadedSize
             val path = telegram.fetchFile(file, 4, timeoutMs = 60 * 60_000L) ?: return null
             withContext(Dispatchers.IO) {
-                val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                val parent = parentDoc ?: DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
                 val mime = t.mimeType.ifBlank { "audio/mpeg" }
                 val target = DocumentsContract.createDocument(context.contentResolver, parent, mime, name) ?: return@withContext null
                 context.contentResolver.openOutputStream(target)?.use { out -> File(path).inputStream().use { it.copyTo(out) } }

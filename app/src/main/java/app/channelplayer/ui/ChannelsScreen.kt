@@ -92,6 +92,9 @@ private fun ChannelRow(vm: MainViewModel, ch: ChannelEntity) {
     var menu by remember { mutableStateOf(false) }
     var confirmRemove by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
+    var savePhone by remember { mutableStateOf(false) }
+    val copies by vm.phoneCopies.collectAsStateWithLifecycle()
+    if (savePhone) SaveToPhoneDialog(vm, ch.chatId) { savePhone = false }
     if (renaming) PlaylistNameDialog("Show name as", vm.channelName(ch), "Save", allowEmpty = true) { n ->
         renaming = false
         // An empty name goes back to the channel's own name.
@@ -118,6 +121,10 @@ private fun ChannelRow(vm: MainViewModel, ch: ChannelEntity) {
                 IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(text = { Text("Pinned posts") }, onClick = { menu = false; vm.pinnedFor.value = ch.chatId })
+                    if (ch.chatId != vm.prefs.syncChat) {
+                        if (ch.chatId in copies) DropdownMenuItem(text = { Text("Stop saving to phone") }, onClick = { menu = false; vm.stopPhoneCopy(ch.chatId) })
+                        else DropdownMenuItem(text = { Text("Save to phone…") }, onClick = { menu = false; savePhone = true })
+                    }
                     DropdownMenuItem(text = { Text("Show name as…") }, onClick = { menu = false; renaming = true })
                     DropdownMenuItem(text = { Text("Scan again from the start") }, onClick = { menu = false; vm.rescan(ch.chatId) })
                     DropdownMenuItem(text = { Text("Remove from library") }, onClick = { menu = false; confirmRemove = true })
