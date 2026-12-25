@@ -199,8 +199,9 @@ class PlayerConnection(context: Context) {
      * Plays a file another app opened or shared with this one (for example a song from Telegram's
      * "Open with" or "Share"). It gets a made-up key with chat 0, so nothing tries to find it in a channel.
      */
-    fun playExternal(uri: android.net.Uri, title: String, isVideo: Boolean) = withController { c ->
-        val fakeId = -(kotlin.math.abs(uri.toString().hashCode().toLong()) + 1)
+    fun playExternal(uri: android.net.Uri, title: String, isVideo: Boolean, stableKey: String = uri.toString()) = withController { c ->
+        // The same file shared again gets the same key (name and size), so its position is remembered.
+        val fakeId = -(kotlin.math.abs(stableKey.hashCode().toLong()) + 1)
         val item = MediaItem.Builder()
             .setMediaId((if (isVideo) "v:" else "") + "0:$fakeId")
             .setUri(uri)
@@ -210,6 +211,7 @@ class PlayerConnection(context: Context) {
                     .setIsPlayable(true)
                     .setIsBrowsable(false)
                     .apply { if (isVideo) setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO) }
+                    .setExtras(Bundle().apply { putBoolean("external", true) })
                     .build()
             )
             .build()

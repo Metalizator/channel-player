@@ -53,7 +53,13 @@ class PlaybackService : MediaSessionService() {
         // Finishing starts it from the beginning next time.
         val pos = if (known && positionMs > durationMs - 15_000) 0L else positionMs
         val container = application.container
-        if (extras.getBoolean("isVideo")) {
+        if (extras.getBoolean("external")) {
+            // A file opened from another app: remember where it stopped, by its key.
+            container.scope.launch {
+                if (pos < 5_000) container.db.positions().clear(item.mediaId)
+                else container.db.positions().save(PositionEntity(item.mediaId, pos, System.currentTimeMillis()))
+            }
+        } else if (extras.getBoolean("isVideo")) {
             container.scope.launch { container.db.videos().savePosition(chatId, messageId, pos) }
         } else if (known && durationMs >= LONG_AUDIO_MS || durationMs == C.TIME_UNSET && pos == 0L) {
             container.scope.launch {
@@ -70,7 +76,7 @@ class PlaybackService : MediaSessionService() {
         val messageId = extras.getLong("messageId")
         val container = application.container
         container.scope.launch {
-            val saved = if (extras.getBoolean("isVideo")) container.db.videos().position(chatId, messageId)
+            val saved = if (extras.getBoolean("isVideo") && !extras.getBoolean("external")) container.db.videos().position(chatId, messageId)
             else container.db.positions().get(item.mediaId)
             if (saved == null || saved < 5_000) return@launch
             withContext(Dispatchers.Main) {

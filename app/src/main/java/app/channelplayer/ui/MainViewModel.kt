@@ -445,19 +445,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Plays a song or video that another app opened or shared with this one. */
     fun openExternal(context: android.content.Context, uri: Uri, typeHint: String) {
         val type = typeHint.ifBlank { context.contentResolver.getType(uri).orEmpty() }
+        var size = -1L
         val name = runCatching {
-            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) c.getString(0) else null
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) { if (!c.isNull(1)) size = c.getLong(1); c.getString(0) } else null
             }
         }.getOrNull() ?: uri.lastPathSegment ?: "Shared file"
+        val key = if (size > 0) "$name|$size" else uri.toString()
         val title = name.substringBeforeLast('.').ifBlank { name }
         when {
             type.startsWith("video/") -> {
-                player.playExternal(uri, title, isVideo = true)
+                player.playExternal(uri, title, isVideo = true, stableKey = key)
                 context.startActivity(Intent(context, VideoActivity::class.java))
             }
             type.startsWith("audio/") || type == "application/ogg" || type.isBlank() -> {
-                player.playExternal(uri, title, isVideo = false)
+                player.playExternal(uri, title, isVideo = false, stableKey = key)
                 toast.value = "Playing $title"
             }
             else -> toast.value = "This app plays songs and videos only"
