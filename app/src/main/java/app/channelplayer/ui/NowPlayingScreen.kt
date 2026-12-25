@@ -87,6 +87,7 @@ import kotlin.math.abs
 /**
  * Gestures:
  * - Cover: tap = play/pause, double-tap left/right half = back/forward 10 s, swipe left/right = next/previous.
+ * - Sound waves (seek bar): swipe left/right = move through the song, tap = jump there.
  * - Swipe down anywhere = close.
  * - Next/previous buttons: tap = skip, hold = fast seek.
  */
@@ -200,16 +201,16 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
         Spacer(Modifier.height(12.dp))
 
         if (duration > 0) {
-            Slider(
-                value = if (dragging) dragValue else position.toFloat().coerceIn(0f, duration.toFloat()),
-                onValueChange = { dragging = true; dragValue = it },
-                onValueChangeFinished = {
-                    vm.player.seekTo(dragValue.toLong())
-                    position = dragValue.toLong()
+            SeekWaves(
+                key = now.mediaId ?: "",
+                position = if (dragging) dragValue.toLong() else position,
+                duration = duration,
+                onScrub = { dragging = true; dragValue = it.toFloat() },
+                onSeek = { target ->
+                    vm.player.seekTo(target)
+                    position = target
                     dragging = false
                 },
-                valueRange = 0f..duration.toFloat(),
-                modifier = Modifier.height(48.dp),
             )
         } else {
             LinearProgressIndicator(Modifier.fillMaxWidth().padding(vertical = 22.dp))
@@ -420,6 +421,64 @@ private fun QueueRow(vm: MainViewModel, e: QueueEntry, current: Boolean) {
         }
         if (!current) {
             IconButton(onClick = { vm.player.removeAt(e.index) }) { Icon(Icons.Default.Close, "Remove from queue") }
+        }
+    }
+}
+
+/**
+ * The seek bar, drawn as sound waves. Swipe left / right on it to move back / forward through the song
+ * (the whole width is up to 3 minutes, so small moves are precise); tap to jump to that point.
+ * The wave shape is decorative.
+ */
+@Composable
+private fun SeekWaves(key: String, position: Long, duration: Long, onScrub: (Long) -> Unit, onSeek: (Long) -> Unit) {
+    val played = MaterialTheme.colorScheme.primary
+    val rest = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+    val bars = remember(key) {
+        val r = java.util.Random(key.hashCode().toLong())
+        List(64) { 0.25f + r.nextFloat() * 0.75f }
+    }
+    var startPos by remember { mutableLongStateOf(0L) }
+    var target by remember { mutableLongStateOf(0L) }
+    var acc by remember { mutableFloatStateOf(0f) }
+    val currentPosition by androidx.compose.runtime.rememberUpdatedState(position)
+    val currentDuration by androidx.compose.runtime.rememberUpdatedState(duration)
+    androidx.compose.foundation.Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .pointerInput(key) {
+                detectTapGestures { o ->
+                    onSeek((o.x / size.width * currentDuration).toLong().coerceIn(0L, currentDuration))
+                }
+            }
+            .pointerInput(key) {
+                detectHorizontalDragGestures(
+                    onDragStart = { startPos = currentPosition; target = currentPosition; acc = 0f },
+                    onDragEnd = { onSeek(target) },
+                    onDragCancel = { onSeek(target) },
+                ) { change, dx ->
+                    change.consume()
+                    acc += dx
+                    val span = minOf(currentDuration, 180_000L)
+                    target = (startPos + (acc / size.width * span).toLong()).coerceIn(0L, (currentDuration - 1000).coerceAtLeast(0L))
+                    onScrub(target)
+                }
+            },
+    ) {
+        val n = bars.size
+        val gap = size.width / n
+        val barW = gap * 0.6f
+        val progress = if (duration > 0) position.toFloat() / duration else 0f
+        bars.forEachIndexed { i, h ->
+            val x = i * gap + (gap - barW) / 2
+            val bh = size.height * h
+            drawRoundRect(
+                color = if ((i + 0.5f) / n <= progress) played else rest,
+                topLeft = androidx.compose.ui.geometry.Offset(x, (size.height - bh) / 2),
+                size = androidx.compose.ui.geometry.Size(barW, bh),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW / 2, barW / 2),
+            )
         }
     }
 }

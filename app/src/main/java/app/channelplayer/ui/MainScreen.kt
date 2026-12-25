@@ -38,6 +38,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -181,6 +183,15 @@ fun MainScreen(vm: MainViewModel) {
     fun go(t: Int) { tab = t; scope.launch { drawer.close() } }
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
 
+    // Long-press the mini player (or the mini video) to find what's playing in its list.
+    val findInList = {
+        val id = now.mediaId
+        if (id != null) {
+            if (now.isVideo) vm.player.showInList.value = id
+            else { tab = 0; revealTrack = true }
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawer,
         // Opened with ☰; swiping only closes it, so sideways swipes in lists and the player keep working.
@@ -230,15 +241,6 @@ fun MainScreen(vm: MainViewModel) {
             },
             bottomBar = {
                 Column(Modifier.navigationBarsPadding()) {
-                    // Long-press the mini player (or the mini video) to find what's playing in its list.
-                    val findInList = {
-                        val id = now.mediaId
-                        if (id != null) {
-                            if (now.isVideo) vm.player.showInList.value = id
-                            else { tab = 0; revealTrack = true }
-                        }
-                    }
-                    MiniVideo(vm, onFind = findInList)
                     if (now.mediaId != null) MiniPlayer(vm, onOpen = {
                         if (now.isVideo) context.startActivity(android.content.Intent(context, VideoActivity::class.java))
                         else nowPlayingOpen = true
@@ -246,16 +248,20 @@ fun MainScreen(vm: MainViewModel) {
                 }
             },
         ) { padding ->
-            Column(Modifier.padding(padding)) {
-                UpdateBanner(vm)
-                when (tab) {
-                    TAB_SYNC -> SyncScreen(vm)
-                    0 -> LibraryScreen(vm, libraryListState, onGoToChannels = { tab = 1 })
-                    1 -> ChannelsScreen(vm)
-                    3 -> VideosScreen(vm, videosGridState)
-                    4 -> PhotosScreen(vm, photosGridState, onOpen = { photoViewerIndex = it })
-                    else -> SettingsScreen(vm)
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
+                Column(Modifier.fillMaxSize()) {
+                    UpdateBanner(vm)
+                    when (tab) {
+                        TAB_SYNC -> SyncScreen(vm)
+                        0 -> LibraryScreen(vm, libraryListState, onGoToChannels = { tab = 1 })
+                        1 -> ChannelsScreen(vm)
+                        3 -> VideosScreen(vm, videosGridState)
+                        4 -> PhotosScreen(vm, photosGridState, onOpen = { photoViewerIndex = it })
+                        else -> SettingsScreen(vm)
+                    }
                 }
+                // The small video floats above the lists: drag it anywhere, pinch to resize.
+                MiniVideo(vm, onFind = findInList, areaWidth = maxWidth, areaHeight = maxHeight, modifier = Modifier.align(Alignment.BottomEnd))
             }
         }
     }
@@ -607,21 +613,49 @@ private fun RememberScroll(
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
-private fun MiniVideo(vm: MainViewModel, onFind: () -> Unit) {
+private fun MiniVideo(
+    vm: MainViewModel,
+    onFind: () -> Unit,
+    areaWidth: androidx.compose.ui.unit.Dp,
+    areaHeight: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+) {
     val show by vm.player.miniVideo.collectAsStateWithLifecycle()
     val now by vm.player.state.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
     if (!show || !now.isVideo) return
     val controller = vm.player.controller ?: return
     LaunchedEffect(Unit) { vm.player.setVideoEnabled(true) }
-    Box(Modifier.fillMaxWidth().padding(8.dp), contentAlignment = Alignment.CenterEnd) {
+    val density = LocalDensity.current
+    // Position (from the bottom-right corner) and size are kept while the app runs.
+    var offsetX by rememberSaveable { mutableFloatStateOf(0f) }
+    var offsetY by rememberSaveable { mutableFloatStateOf(0f) }
+    var scale by rememberSaveable { mutableFloatStateOf(1f) }
+    val width = 220.dp * scale
+    val height = 124.dp * scale
+    val margin = 8.dp
+    val maxX = with(density) { (areaWidth - width - margin * 2).toPx().coerceAtLeast(0f) }
+    val maxY = with(density) { (areaHeight - height - margin * 2).toPx().coerceAtLeast(0f) }
+    val clampedX = offsetX.coerceIn(-maxX, 0f)
+    val clampedY = offsetY.coerceIn(-maxY, 0f)
+    Box(
+        modifier
+            .padding(margin)
+            .offset { androidx.compose.ui.unit.IntOffset(clampedX.toInt(), clampedY.toInt()) }
+            .pointerInput(maxX, maxY) {
+                androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoom, _ ->
+                    scale = (scale * zoom).coerceIn(0.6f, 2.2f)
+                    offsetX = (offsetX.coerceIn(-maxX, 0f) + pan.x).coerceIn(-maxX, 0f)
+                    offsetY = (offsetY.coerceIn(-maxY, 0f) + pan.y).coerceIn(-maxY, 0f)
+                }
+            },
+    ) {
         Box(
             Modifier
-                .width(220.dp)
-                .height(124.dp)
+                .width(width)
+                .height(height)
                 .clip(RoundedCornerShape(12.dp))
-                .background(androidx.compose.ui.graphics.Color.Black)
-                .clickable { context.startActivity(android.content.Intent(context, VideoActivity::class.java)) },
+                .background(androidx.compose.ui.graphics.Color.Black),
         ) {
             androidx.compose.ui.viewinterop.AndroidView(
                 factory = { ctx ->
