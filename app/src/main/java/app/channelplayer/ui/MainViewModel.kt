@@ -407,9 +407,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     c.db.photos().byKey(chat, msg).first().isNotEmpty() -> "photo"
                     else -> ""
                 }
-                val opened = post.copy(url = url, inLibrary = inLibrary)
-                // A bare song, video or photo opens straight away; one with links shows as a post, so its links stay reachable.
-                if (inLibrary.isNotEmpty() && post.links.isEmpty()) { openPostMedia(opened); return@launch }
+                val songs = if (post.kind != "song") runCatching { telegram.songsAfter(chat, msg) }.getOrDefault(emptyList()) else emptyList()
+                val opened = post.copy(url = url, inLibrary = inLibrary, songsAfter = songs)
+                // A bare song, video or photo opens straight away; one with links or songs after it shows as a post.
+                if (inLibrary.isNotEmpty() && post.links.isEmpty() && songs.isEmpty()) { openPostMedia(opened); return@launch }
                 postStack.value = postStack.value + opened.copy(links = post.links + listOfNotNull(
                     if (post.kind.isNotEmpty() && inLibrary.isEmpty()) app.channelplayer.data.PostLink("Open in Telegram", url, external = true) else null,
                 ))
@@ -423,6 +424,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
             linkLoading.value = false
         }
+    }
+
+    /** Library rows for these posts of one chat, in the given order (posts not in the library are left out). */
+    suspend fun tracksFor(chatId: Long, messageIds: List<Long>): List<TrackRow> {
+        val keys = messageIds.map { "$chatId:$it" }
+        val rows = keys.chunked(500).flatMap { c.db.tracks().byKeys(it) }.associateBy { it.key }
+        return keys.mapNotNull { rows[it] }
     }
 
     /** Plays a linked song or video, or shows a linked photo in Photos. */

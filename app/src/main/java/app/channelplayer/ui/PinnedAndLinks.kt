@@ -126,7 +126,7 @@ fun PinnedPostsDialog(vm: MainViewModel) {
                     list.isEmpty() -> Text(error ?: "This channel has no pinned posts.")
                     else -> LazyColumn(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(list, key = { it.messageId }) { post ->
-                            PostCard(post, maxLines = if (post.links.isEmpty()) 8 else 3, onLink = onLink)
+                            PostCard(post, maxLines = if (post.links.isEmpty()) 8 else 3, onLink = onLink, vm = vm)
                         }
                     }
                 }
@@ -144,8 +144,9 @@ fun PinnedPostsDialog(vm: MainViewModel) {
 private fun PostCard(post: app.channelplayer.data.PinnedPost, maxLines: Int, opened: Boolean = false, onLink: (app.channelplayer.data.PostLink) -> Unit, vm: MainViewModel? = null) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (opened && vm != null && (post.kind == "photo" || post.kind == "video")) PostPreview(vm, post)
-            if (opened && vm != null && post.inLibrary.isNotEmpty()) {
+            if (vm != null && (post.kind == "photo" || post.kind == "video")) PostPreview(vm, post, full = opened)
+            if (vm != null && post.songsAfter.isNotEmpty()) PostSongs(vm, post)
+            if (opened && vm != null && post.inLibrary.isNotEmpty() && post.inLibrary != "photo") {
                 androidx.compose.material3.Button(onClick = { vm.openPostMedia(post) }, modifier = Modifier.fillMaxWidth()) {
                     Text(when (post.inLibrary) { "photo" -> "Show in Photos"; "video" -> "Play video"; else -> "Play song" })
                 }
@@ -172,9 +173,9 @@ private fun PostCard(post: app.channelplayer.data.PinnedPost, maxLines: Int, ope
 
 /** The photo (or video thumbnail) of an opened post. */
 @Composable
-private fun PostPreview(vm: MainViewModel, post: app.channelplayer.data.PinnedPost) {
+private fun PostPreview(vm: MainViewModel, post: app.channelplayer.data.PinnedPost, full: Boolean = true) {
     val image by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, post.chatId, post.messageId) {
-        val path = if (post.kind == "photo") vm.photoPath(post.chatId, post.messageId, full = true)
+        val path = if (post.kind == "photo") vm.photoPath(post.chatId, post.messageId, full = full)
         else vm.videoThumbPath(post.chatId, post.messageId)
         value = path?.let { p ->
             kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(p) }
@@ -187,8 +188,36 @@ private fun PostPreview(vm: MainViewModel, post: app.channelplayer.data.PinnedPo
         androidx.compose.foundation.Image(
             img, null,
             contentScale = androidx.compose.ui.layout.ContentScale.FillWidth,
-            modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)
+            modifier = Modifier.fillMaxWidth().heightIn(max = if (full) 360.dp else 180.dp)
                 .clickable { if (post.inLibrary.isNotEmpty()) vm.openPostMedia(post) },
         )
     }
+}
+
+/** The songs posted right after a post (an album's tracks after its cover), ready to play. */
+@Composable
+private fun PostSongs(vm: MainViewModel, post: app.channelplayer.data.PinnedPost) {
+    val rows by androidx.compose.runtime.produceState<List<app.channelplayer.data.TrackRow>?>(null, post.chatId, post.messageId) {
+        value = vm.tracksFor(post.chatId, post.songsAfter)
+    }
+    val list = rows ?: return
+    val missing = post.songsAfter.size - list.size
+    Text("${post.songsAfter.size} songs", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+    if (list.isNotEmpty()) {
+        androidx.compose.material3.Button(onClick = { vm.playFrom(list, 0) }, modifier = Modifier.fillMaxWidth()) { Text("Play all") }
+        list.forEachIndexed { i, t ->
+            Text(
+                "${i + 1}. " + listOf(t.displayArtist, t.displayTitle).filter { it.isNotBlank() }.joinToString(" \u2013 "),
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().clickable { vm.playFrom(list, i) }.padding(vertical = 8.dp),
+            )
+        }
+    }
+    if (missing > 0) Text(
+        "$missing of them aren't in your library yet. Add this channel to play them here.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }

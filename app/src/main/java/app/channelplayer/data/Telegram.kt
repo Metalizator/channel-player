@@ -66,6 +66,8 @@ data class PinnedPost(
     val url: String = "",
     /** track, video or photo when the post's media is in the library here. */
     val inLibrary: String = "",
+    /** Songs posted right after this post (message ids), e.g. an album's tracks after its cover. */
+    val songsAfter: List<Long> = emptyList(),
 )
 
 class TelegramException(val code: Int, message: String) : IOException(message)
@@ -341,6 +343,16 @@ class Telegram(
         return messages.mapNotNull { postOf(it) }
     }
 
+    /**
+     * The songs posted right after a post (often an album cover followed by its tracks), up to the
+     * next post that isn't a song. Returns their message ids in channel order.
+     */
+    suspend fun songsAfter(chatId: Long, messageId: Long): List<Long> {
+        val r = client.getChatHistory(chatId, fromMessageId = messageId, offset = -60, limit = 61, onlyLocal = false)
+        val newer = (r as? TdlResult.Success)?.result?.messages?.filter { it.id > messageId }?.sortedBy { it.id } ?: return emptyList()
+        return newer.takeWhile { audioFileOf(it) != null }.map { it.id }
+    }
+
     /** The post a t.me link points to, or null if the link isn't a post this account can see. */
     suspend fun postByLink(url: String): PinnedPost? {
         val info = (client.getMessageLinkInfo(url) as? TdlResult.Success)?.result ?: return null
@@ -366,6 +378,10 @@ class Telegram(
                 else -> null
             }
         }
+        // Link buttons under the post (an inline keyboard), shown after the links in the text.
+        val buttons = (m.replyMarkup as? dev.g000sha256.tdl.dto.ReplyMarkupInlineKeyboard)?.rows?.flatMap { row ->
+            row.mapNotNull { b -> (b.type as? dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeUrl)?.let { PostLink(b.text.ifBlank { it.url }, it.url) } }
+        }.orEmpty()
         val kind = when (val c = m.content) {
             is MessageAudio -> "song"
             is MessageVideo -> "video"
@@ -373,7 +389,7 @@ class Telegram(
             is MessageDocument -> "file"
             else -> ""
         }
-        return PinnedPost(m.id, text.text, links, m.chatId, kind)
+        return PinnedPost(m.id, text.text, links + buttons, m.chatId, kind)
     }
 
     suspend fun photoPath(chatId: Long, messageId: Long, full: Boolean): String? {
