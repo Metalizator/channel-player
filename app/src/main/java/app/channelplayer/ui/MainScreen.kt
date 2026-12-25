@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -655,7 +656,7 @@ private fun MiniVideo(
             .padding(margin)
             .offset { androidx.compose.ui.unit.IntOffset(clampedX.toInt(), clampedY.toInt()) }
             .pointerInput(maxX, maxY) {
-                androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoom, _ ->
+                detectTransformGestures { _, pan, zoom, _ ->
                     scale = (scale * zoom).coerceIn(0.6f, 2.2f)
                     offsetX = (offsetX.coerceIn(-maxX, 0f) + pan.x).coerceIn(-maxX, 0f)
                     offsetY = (offsetY.coerceIn(-maxY, 0f) + pan.y).coerceIn(-maxY, 0f)

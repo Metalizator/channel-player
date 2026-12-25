@@ -349,7 +349,7 @@ class Telegram(
      */
     suspend fun songsAfter(chatId: Long, messageId: Long): List<Long> {
         val r = client.getChatHistory(chatId, fromMessageId = messageId, offset = -60, limit = 61, onlyLocal = false)
-        val newer = (r as? TdlResult.Success)?.result?.messages?.filter { it.id > messageId }?.sortedBy { it.id } ?: return emptyList()
+        val newer = (r as? TdlResult.Success)?.result?.messages?.filterNotNull()?.filter { it.id > messageId }?.sortedBy { it.id } ?: return emptyList()
         return newer.takeWhile { audioFileOf(it) != null }.map { it.id }
     }
 
