@@ -114,4 +114,7 @@ dependencies {
     implementation("androidx.room:room-runtime:$room")
     implementation("androidx.room:room-ktx:$room")
     ksp("androidx.room:room-compiler:$room")
+
+    // Writes tags and covers into songs before they are put back into their Telegram posts.
+    implementation("net.jthink:jaudiotagger:3.0.1")
 }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -225,10 +226,13 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modi
             }
         }
     }
+    val sel by vm.selection.collectAsStateWithLifecycle()
+    val selecting = sel?.first == "video"
+    val selBg = if (selecting && v.key in sel!!.second) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f) else androidx.compose.ui.graphics.Color.Transparent
     Box(modifier) {
         if (asRow) {
             Row(
-                Modifier.fillMaxWidth().combinedClickable(onClick = { vm.openVideo(context, v, list) }, onLongClick = { menu = true }),
+                Modifier.fillMaxWidth().background(selBg).combinedClickable(onClick = { if (selecting) vm.toggleSelect("video", v.key) else vm.openVideo(context, v, list) }, onLongClick = { vm.toggleSelect("video", v.key) }),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 picture(Modifier.width(150.dp))
@@ -242,12 +246,22 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modi
                     )
                 }
             }
-        } else Column(Modifier.combinedClickable(onClick = { vm.openVideo(context, v, list) }, onLongClick = { menu = true })) {
+        } else Column(Modifier.background(selBg).combinedClickable(onClick = { if (selecting) vm.toggleSelect("video", v.key) else vm.openVideo(context, v, list) }, onLongClick = { vm.toggleSelect("video", v.key) })) {
             picture(Modifier.fillMaxWidth())
             Spacer(Modifier.height(4.dp))
             Text(
                 v.displayTitle, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium,
                 color = if (playing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        if (!selecting) androidx.compose.material3.IconButton(
+            onClick = { menu = true },
+            modifier = Modifier.align(Alignment.TopEnd).then(Modifier.size(36.dp)),
+        ) {
+            androidx.compose.material3.Icon(
+                androidx.compose.material.icons.Icons.Default.MoreVert, "More",
+                tint = androidx.compose.ui.graphics.Color.White,
+                modifier = Modifier.background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f), androidx.compose.foundation.shape.CircleShape).padding(2.dp),
             )
         }
         DropdownMenu(menu, { menu = false }) {

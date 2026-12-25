@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -182,8 +184,12 @@ fun PhotosScreen(vm: MainViewModel, gridState: LazyGridState, onOpen: (Int) -> U
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun PhotoThumb(vm: MainViewModel, p: PhotoRow, modifier: Modifier, maxSide: Int = 400, crop: Boolean = true, onClick: () -> Unit) {
+    val sel by vm.selection.collectAsStateWithLifecycle()
+    val selecting = sel?.first == "photo"
+    val selected = selecting && p.key in sel!!.second
     val image by produceState<ImageBitmap?>(null, p.key, maxSide) {
         value = withContext(Dispatchers.IO) {
             vm.photoMiniThumb(p.chatId, p.messageId)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
@@ -193,7 +199,12 @@ private fun PhotoThumb(vm: MainViewModel, p: PhotoRow, modifier: Modifier, maxSi
         }
     }
     Box(
-        modifier.background(MaterialTheme.colorScheme.surfaceVariant).clickable(onClick = onClick),
+        modifier.background(MaterialTheme.colorScheme.surfaceVariant)
+            .then(if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary) else Modifier)
+            .combinedClickable(
+                onClick = { if (selecting) vm.toggleSelect("photo", p.key) else onClick() },
+                onLongClick = { vm.toggleSelect("photo", p.key) },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         val b = image

@@ -58,7 +58,7 @@ import kotlin.math.abs
  * - Double-tap the middle: play / pause. Double-tap the left / right side: -10 s / +10 s.
  * - Quick swipe left / right anywhere: next / previous video.
  * - After any jump, a "Back to …" button returns to where you were.
- * - Hold and drag sideways: scrub through the video. Hold near the right edge: 2x speed while held.
+ * - Drag sideways (or hold and drag): move through the video. Tap the left/right edge: previous/next video. Hold near the right edge: 2x speed while held.
  * - Drag up/down on the left half: brightness; on the right half: volume.
  * - Swipe down starting near the top: shrink into the small player inside the app.
  * - Pinch out / in: fill the screen / fit the picture.
@@ -72,6 +72,8 @@ import kotlin.math.abs
 class VideoActivity : ComponentActivity() {
 
     private lateinit var playerView: PlayerView
+    private lateinit var rootLayout: FrameLayout
+    private var cubeRunning = false
     private lateinit var hud: TextView
     private lateinit var panel: View
     private lateinit var titleView: TextView
@@ -200,6 +202,7 @@ class VideoActivity : ComponentActivity() {
         backButton = pill("") { restoreSpot() }.apply { visibility = View.GONE }
 
         val root = FrameLayout(this).apply {
+            rootLayout = this
             addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             addView(hud, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
@@ -396,13 +399,79 @@ class VideoActivity : ComponentActivity() {
 
     private fun goTo(next: Boolean) {
         val c = controller ?: return
+        if (cubeRunning) return
         rememberSpot()
-        if (next) {
-            if (c.hasNextMediaItem()) { c.seekToNextMediaItem(); flash("Next video") } else { flash("Last video"); return }
-        } else {
-            if (c.hasPreviousMediaItem()) { c.seekToPreviousMediaItem(); flash("Previous video") } else { c.seekTo(0); flash("From the start") }
+        if (next && !c.hasNextMediaItem()) { flash("Last video"); return }
+        if (!next && !c.hasPreviousMediaItem()) { c.seekTo(0); flash("From the start"); offerBack(); return }
+        cubeTurn(next) {
+            if (next) c.seekToNextMediaItem() else c.seekToPreviousMediaItem()
+            offerBack()
         }
-        offerBack()
+    }
+
+    /**
+     * A 3D cube turn between videos: the current frame turns away on one face while the next video's
+     * preview turns in on the other, then the real video shows. The video itself can't be turned
+     * (it draws on its own surface), so pictures stand in for it during the turn.
+     */
+    private fun cubeTurn(next: Boolean, switch: () -> Unit) {
+        val c = controller ?: return switch()
+        cubeRunning = true
+        val w = rootLayout.width.toFloat().coerceAtLeast(1f)
+        val h = rootLayout.height.toFloat()
+        val outFace = android.widget.ImageView(this).apply { setBackgroundColor(Color.BLACK); scaleType = android.widget.ImageView.ScaleType.FIT_CENTER }
+        val inFace = android.widget.ImageView(this).apply { setBackgroundColor(Color.BLACK); scaleType = android.widget.ImageView.ScaleType.FIT_CENTER }
+        val lp = { FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT) }
+        val dist = 12_000 * resources.displayMetrics.density
+        for (f in listOf(outFace, inFace)) { f.cameraDistance = dist; f.pivotY = h / 2 }
+        val sign = if (next) 1f else -1f
+        // The next video's preview picture for the incoming face.
+        val target = c.currentMediaItemIndex + if (next) 1 else -1
+        val extras = runCatching { c.getMediaItemAt(target).mediaMetadata.extras }.getOrNull()
+        val start = {
+            rootLayout.addView(inFace, 1, lp())
+            rootLayout.addView(outFace, 2, lp())
+            inFace.translationX = sign * w; inFace.rotationY = sign * 90f; inFace.pivotX = if (next) 0f else w
+            outFace.pivotX = if (next) w else 0f
+            val anim = android.animation.ValueAnimator.ofFloat(0f, 1f).setDuration(380)
+            anim.interpolator = android.view.animation.AccelerateDecelerateInterpolator()
+            anim.addUpdateListener { a ->
+                val t = a.animatedValue as Float
+                outFace.translationX = -sign * w * t; outFace.rotationY = -sign * 90f * t
+                inFace.translationX = sign * w * (1 - t); inFace.rotationY = sign * 90f * (1 - t)
+            }
+            anim.addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    rootLayout.removeView(outFace)
+                    // Keep the preview until the new video has had a moment to show its first frame.
+                    inFace.animate().alpha(0f).setStartDelay(350).setDuration(200).withEndAction {
+                        rootLayout.removeView(inFace); cubeRunning = false
+                    }.start()
+                }
+            })
+            switch()
+            anim.start()
+        }
+        lifecycleScope.launch {
+            val thumb = extras?.let { e ->
+                kotlinx.coroutines.withTimeoutOrNull(400) {
+                    application.container.telegram.videoThumbPath(e.getLong("chatId"), e.getLong("messageId"))
+                }
+            }?.let { p -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { android.graphics.BitmapFactory.decodeFile(p) } }
+            inFace.setImageBitmap(thumb)
+            val surface = playerView.videoSurfaceView as? SurfaceView
+            val size = c.videoSize
+            if (surface == null || size.width <= 0 || size.height <= 0) { start(); return@launch }
+            val frame = Bitmap.createBitmap(size.width, size.height, Bitmap.Config.ARGB_8888)
+            try {
+                PixelCopy.request(surface, frame, { result ->
+                    if (result == PixelCopy.SUCCESS) outFace.setImageBitmap(frame)
+                    start()
+                }, handler)
+            } catch (_: Exception) {
+                start()
+            }
+        }
     }
 
     private fun showControls(autoHide: Boolean = true) {
@@ -652,11 +721,7 @@ class VideoActivity : ComponentActivity() {
                     c.setPlaybackSpeed(2f)
                     flash("2\u00D7 \u25B6\u25B6", 0)
                 } else {
-                    scrubbing = true
-                    rememberSpot()
-                    scrubStartX = e.x
-                    scrubStartPos = c.currentPosition
-                    scrubTarget = scrubStartPos
+                    startScrub(e.x)
                     flash(formatDuration(scrubStartPos) + "\nDrag left or right", 0)
                 }
             }
@@ -670,9 +735,11 @@ class VideoActivity : ComponentActivity() {
                     drag = when {
                         dy > dx * 1.5f && e1.y > playerView.height * 0.2f ->
                             if (e1.x < playerView.width / 2f) Drag.Brightness else Drag.Volume
+                        dx > dy * 1.2f -> Drag.Ignored.also { startScrub(e1.x) }
                         else -> Drag.Ignored
                     }
                     volumeAcc = 0f
+                    if (scrubbing) { updateScrub(e2.x); return true }
                 }
                 when (drag) {
                     Drag.Brightness -> changeBrightness(distanceY / playerView.height)
@@ -747,18 +814,6 @@ class VideoActivity : ComponentActivity() {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { swipeX = event.x; swipeY = event.y; swipeTime = event.eventTime; multiTouch = false }
                 MotionEvent.ACTION_POINTER_DOWN -> multiTouch = true
-                MotionEvent.ACTION_UP -> {
-                    // A sideways swipe anywhere on the video: next / previous. Short and quick enough
-                    // not to be confused with hold-and-drag scrubbing or brightness/volume drags.
-                    val dx = event.x - swipeX
-                    val dy = event.y - swipeY
-                    val quick = event.eventTime - swipeTime < 700
-                    if (!locked && !multiTouch && quick && drag != Drag.Brightness && drag != Drag.Volume &&
-                        abs(dx) > playerView.width * 0.12f && abs(dx) > abs(dy) * 1.5f
-                    ) {
-                        goTo(next = dx < 0)
-                    }
-                }
             }
             if (!scaleDetector.isInProgress && event.pointerCount == 1) detector.onTouchEvent(event)
             if (event.action == MotionEvent.ACTION_UP) v.performClick()
@@ -788,6 +843,18 @@ class VideoActivity : ComponentActivity() {
     }
 
     /** Dragging across the whole screen width moves up to 3 minutes (less for short videos). */
+    /** Starts moving through the video by dragging sideways (from a hold, or straight away). */
+    private fun startScrub(x: Float) {
+        val c = controller ?: return
+        if (locked || c.duration <= 0) return
+        scrubbing = true
+        rememberSpot()
+        hideControls()
+        scrubStartX = x
+        scrubStartPos = c.currentPosition
+        scrubTarget = scrubStartPos
+    }
+
     private fun updateScrub(x: Float) {
         val c = controller ?: return
         val duration = c.duration.takeIf { it > 0 } ?: return

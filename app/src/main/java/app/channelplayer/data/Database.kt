@@ -423,6 +423,13 @@ interface TagDao {
 
     @Query("SELECT * FROM track_tags")
     fun all(): Flow<List<TagEntity>>
+
+    @Query("SELECT * FROM track_tags WHERE chatId = :chatId AND messageId = :messageId")
+    suspend fun get(chatId: Long, messageId: Long): TagEntity?
+
+    /** The songs of one album in a channel (by the album tag), as "chatId:messageId". */
+    @Query("SELECT chatId || ':' || messageId FROM track_tags WHERE chatId = :chatId AND album = :album COLLATE NOCASE")
+    suspend fun keysOfAlbum(chatId: Long, album: String): List<String>
 }
 
 /** A playlist brought in from Poweramp or an M3U file. [keys] are the matched track keys, one per line, in order. */

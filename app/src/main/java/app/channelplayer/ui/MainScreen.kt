@@ -110,6 +110,8 @@ fun MainScreen(vm: MainViewModel) {
     // The app opens on Sync.
     var tab by rememberSaveable { mutableIntStateOf(TAB_SYNC) }
     var nowPlayingOpen by rememberSaveable { mutableStateOf(false) }
+    val openFull by vm.openNowPlaying.collectAsStateWithLifecycle()
+    LaunchedEffect(openFull) { if (openFull) { nowPlayingOpen = true; vm.openNowPlaying.value = false } }
     var photoViewerIndex by rememberSaveable { mutableIntStateOf(-1) }
     val now by vm.player.state.collectAsStateWithLifecycle()
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -161,7 +163,9 @@ fun MainScreen(vm: MainViewModel) {
 
     PinnedPostsDialog(vm)
     ChangeCoverDialog(vm)
+    EditTagsDialog(vm)
     val chList by vm.channels.collectAsStateWithLifecycle()
+    LaunchedEffect(tab) { vm.clearSelection() }
     val linkTab by vm.openTab.collectAsStateWithLifecycle()
     LaunchedEffect(linkTab) { linkTab?.let { tab = it; vm.openTab.value = null } }
 
@@ -252,6 +256,7 @@ fun MainScreen(vm: MainViewModel) {
         ) { padding ->
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
+                    SelectionBar(vm)
                     UpdateBanner(vm)
                     when (tab) {
                         TAB_SYNC -> SyncScreen(vm)
@@ -342,6 +347,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                 )
                 if (playlist == null) ChannelDropdown(vm, channels.associate { it.chatId to it.trackCount }, total)
                 MusicFilterButton(vm)
+                TelegramWriteBar(vm)
                 val copies by vm.phoneCopies.collectAsStateWithLifecycle()
                 val hintOff by vm.phoneHintOff.collectAsStateWithLifecycle()
                 vm.syncSettingsChanged.collectAsStateWithLifecycle().value
@@ -367,7 +373,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
             }
 
             itemsIndexed(tracks, key = { _, t -> t.key }) { index, t ->
-                TrackItem(vm, t, playing = now.mediaId == t.key, onClick = { vm.playFrom(tracks, index) })
+                TrackItem(vm, t, playing = now.mediaId == t.key, onClick = { vm.playFrom(tracks, index); vm.openNowPlaying.value = true })
             }
             item { Spacer(Modifier.height(88.dp)) }
         }
@@ -417,11 +423,18 @@ fun ScanProgress(ch: ChannelEntity) {
 @Composable
 fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    val sel by vm.selection.collectAsStateWithLifecycle()
+    val selecting = sel?.first == "music"
+    val selected = selecting && t.key in sel!!.second
     Box {
         Row(
             Modifier
                 .fillMaxWidth()
-                .combinedClickable(onClick = onClick, onLongClick = { menu = true })
+                .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else androidx.compose.ui.graphics.Color.Transparent)
+                .combinedClickable(
+                    onClick = { if (selecting) vm.toggleSelect("music", t.key) else onClick() },
+                    onLongClick = { vm.toggleSelect("music", t.key) },
+                )
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -451,7 +464,8 @@ fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> U
             DropdownMenuItem(text = { Text("Preload (download now)") }, onClick = { menu = false; vm.preload(t) })
             DropdownMenuItem(text = { Text("Save to Music") }, onClick = { menu = false; vm.saveTrack(t) })
             DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { menu = false; vm.addToPlaylistKey.value = "music" to t.key })
-            DropdownMenuItem(text = { Text("Change cover…") }, onClick = { menu = false; vm.coverFor.value = Triple(t.key, t.artist, t.displayTitle) })
+            DropdownMenuItem(text = { Text("Change cover…") }, onClick = { menu = false; vm.coverFor.value = MainViewModel.CoverTarget(listOf(t.key), t.artist, t.displayTitle) })
+            DropdownMenuItem(text = { Text("Edit tags…") }, onClick = { menu = false; vm.editTagsFor.value = listOf(t.key) })
             vm.playlist.value?.let { pl ->
                 DropdownMenuItem(text = { Text("Remove from this playlist") }, onClick = { menu = false; vm.removeFromPlaylist("music", pl, t.key) })
             }
@@ -532,6 +546,9 @@ private fun MiniPlayer(vm: MainViewModel, onOpen: () -> Unit, onFind: () -> Unit
             }
             IconButton(onClick = { vm.player.next() }, enabled = now.hasNext) {
                 Icon(Icons.Default.SkipNext, "Next")
+            }
+            IconButton(onClick = { vm.player.close() }) {
+                Icon(Icons.Default.Close, "Close player")
             }
         }
     }

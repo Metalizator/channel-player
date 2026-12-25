@@ -232,6 +232,11 @@ class PlayerConnection(context: Context) {
 
     fun pause() = withController { it.pause() }
 
+    fun addVideosToQueue(videos: List<VideoRow>) = withController { c -> c.addMediaItems(videos.map { it.toMediaItem() }) }
+
+    /** Stops playback and empties the queue, which also removes the notification. */
+    fun close() = withController { it.stop(); it.clearMediaItems() }
+
     /** Shows the song's cover chosen in the app (or no cover) in the notification and Now Playing. */
     fun refreshArtwork() = withController { c ->
         val item = c.currentMediaItem ?: return@withController

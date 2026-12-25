@@ -126,7 +126,7 @@ fun PinnedPostsDialog(vm: MainViewModel) {
                     list.isEmpty() -> Text(error ?: "This channel has no pinned posts.")
                     else -> LazyColumn(Modifier.heightIn(max = 460.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(list, key = { it.messageId }) { post ->
-                            PostCard(post, maxLines = if (post.links.isEmpty()) 8 else 3, onLink = onLink, vm = vm)
+                            PostCard(post, maxLines = if (post.textLinks.isNotEmpty()) Int.MAX_VALUE else 8, onLink = onLink, vm = vm)
                         }
                     }
                 }
@@ -156,13 +156,34 @@ private fun PostCard(post: app.channelplayer.data.PinnedPost, maxLines: Int, ope
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (post.text.isNotBlank()) Text(
-                post.text,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = maxLines,
-                overflow = TextOverflow.Ellipsis,
-            )
-            post.links.forEach { link ->
+            // The text with its links in place, like in Telegram; only the post's buttons go below it.
+            if (post.text.isNotBlank()) {
+                val linkColor = MaterialTheme.colorScheme.primary
+                val annotated = androidx.compose.runtime.remember(post) {
+                    androidx.compose.ui.text.buildAnnotatedString {
+                        append(post.text)
+                        for ((start, end, link) in post.textLinks) {
+                            if (start < 0 || end > post.text.length || start >= end) continue
+                            addLink(
+                                androidx.compose.ui.text.LinkAnnotation.Clickable(
+                                    tag = link.url,
+                                    styles = androidx.compose.ui.text.TextLinkStyles(
+                                        androidx.compose.ui.text.SpanStyle(color = linkColor, textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline),
+                                    ),
+                                ) { onLink(link) },
+                                start, end,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    annotated,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = maxLines,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            (if (post.text.isBlank()) post.links else post.buttons).forEach { link ->
                 OutlinedButton(onClick = { onLink(link) }, modifier = Modifier.fillMaxWidth()) {
                     Text(link.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

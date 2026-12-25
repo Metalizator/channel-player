@@ -149,7 +149,11 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
                         })
                         if (!now.isVideo) DropdownMenuItem(text = { Text("Change cover…") }, onClick = {
                             preloadMenu = false
-                            vm.coverFor.value = Triple(id, now.artist, now.title)
+                            vm.coverFor.value = MainViewModel.CoverTarget(listOf(id), now.artist, now.title)
+                        })
+                        if (!now.isVideo) DropdownMenuItem(text = { Text("Edit tags…") }, onClick = {
+                            preloadMenu = false
+                            vm.editTagsFor.value = listOf(id)
                         })
                         DropdownMenuItem(text = { Text("Save this track to Music") }, onClick = {
                             preloadMenu = false
@@ -259,8 +263,16 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
                 )
             }
         }
-        if (now.isBuffering) {
-            Text("Loading from Telegram…", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // A short pause while a song starts is normal, even from the phone, so only a longer wait is shown,
+        // and "from Telegram" only when the song really is still downloading.
+        val loading by produceState<String?>(null, now.isBuffering, now.mediaId) {
+            value = null
+            if (!now.isBuffering) return@produceState
+            delay(1_000)
+            value = if (now.mediaId?.let { vm.isDownloaded(it) } == true) "Loading…" else "Loading from Telegram…"
+        }
+        loading?.let {
+            Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(12.dp))
         NeighbourLine("Previous", now.previousTitle) { vm.player.previous() }
@@ -291,7 +303,16 @@ private fun Cover(vm: MainViewModel, now: NowPlaying) {
     val key = now.mediaId
     // Best available: cover inside the audio file, then the post's cover, then the tiny preview.
     val coverVersion by vm.coverVersion.collectAsStateWithLifecycle()
+    val lastKey = remember { arrayOf<String?>(null) }
     val image by produceState<ImageBitmap?>(null, key, now.artworkData, now.artworkPath, coverVersion) {
+        // A new song: drop the old picture at once, showing the small preview until the big one loads.
+        if (lastKey[0] != key) {
+            lastKey[0] = key
+            value = key?.takeIf { !app.channelplayer.playback.isVideoKey(it) }?.let { k ->
+                val (ch, m) = app.channelplayer.playback.parseMediaKey(k)
+                vm.miniThumb(ch, m)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.asImageBitmap()
+            }
+        }
         val data = now.artworkData
         val path = now.artworkPath
         val isSong = key != null && !app.channelplayer.playback.isVideoKey(key)
@@ -335,22 +356,37 @@ private fun Cover(vm: MainViewModel, now: NowPlaying) {
                 )
             }
             .pointerInput(Unit) {
-                val threshold = with(density) { 96.dp.toPx() }
+                val threshold = with(density) { 80.dp.toPx() }
+                val flingSpeed = with(density) { 600.dp.toPx() }
+                val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                var dragX = 0f
                 detectHorizontalDragGestures(
+                    onDragStart = { tracker.resetTracking(); dragX = offset.value },
                     onDragEnd = {
                         val v = offset.value
+                        val speed = tracker.calculateVelocity().x
+                        val w = size.width.toFloat()
+                        val dir = when {
+                            v < -threshold || speed < -flingSpeed -> 1
+                            v > threshold || speed > flingSpeed -> -1
+                            else -> 0
+                        }
                         scope.launch {
-                            when {
-                                v < -threshold -> vm.player.next()
-                                v > threshold -> vm.player.previous()
-                            }
-                            offset.animateTo(0f)
+                            if (dir == 0) { offset.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f)); return@launch }
+                            // Slide the cover out, change the song, and slide the next one in from the other side.
+                            offset.animateTo(-dir * w, androidx.compose.animation.core.tween(160))
+                            if (dir == 1) vm.player.next() else vm.player.previous()
+                            offset.snapTo(dir * w)
+                            offset.animateTo(0f, androidx.compose.animation.core.tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing))
                         }
                     },
                     onDragCancel = { scope.launch { offset.animateTo(0f) } },
                 ) { change, dx ->
                     change.consume()
-                    scope.launch { offset.snapTo(offset.value + dx) }
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    dragX += dx
+                    val x = dragX
+                    scope.launch { offset.snapTo(x) }
                 }
             },
         contentAlignment = Alignment.Center,

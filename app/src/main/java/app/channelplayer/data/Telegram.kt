@@ -68,6 +68,10 @@ data class PinnedPost(
     val inLibrary: String = "",
     /** Songs posted right after this post (message ids), e.g. an album's tracks after its cover. */
     val songsAfter: List<Long> = emptyList(),
+    /** Where each link sits inside [text] (start, end), so it can be shown as a link in place. */
+    val textLinks: List<Triple<Int, Int, PostLink>> = emptyList(),
+    /** The link buttons under the post. */
+    val buttons: List<PostLink> = emptyList(),
 )
 
 class TelegramException(val code: Int, message: String) : IOException(message)
@@ -369,15 +373,17 @@ class Telegram(
             is MessageDocument -> c.caption
             else -> return null
         }
-        val links = text.entities.mapNotNull { e ->
+        val placed = text.entities.mapNotNull { e ->
             val label = runCatching { text.text.substring(e.offset, e.offset + e.length) }.getOrNull()?.trim() ?: return@mapNotNull null
-            when (val t = e.type) {
+            val link = when (val t = e.type) {
                 is dev.g000sha256.tdl.dto.TextEntityTypeTextUrl -> PostLink(label.ifBlank { t.url }, t.url)
                 is dev.g000sha256.tdl.dto.TextEntityTypeUrl -> PostLink(label, if (label.contains("://")) label else "https://$label")
                 is dev.g000sha256.tdl.dto.TextEntityTypeMention -> PostLink(label, "https://t.me/" + label.removePrefix("@"))
                 else -> null
-            }
+            } ?: return@mapNotNull null
+            Triple(e.offset, e.offset + e.length, link)
         }
+        val links = placed.map { it.third }
         // Link buttons under the post (an inline keyboard), shown after the links in the text.
         val buttons = (m.replyMarkup as? dev.g000sha256.tdl.dto.ReplyMarkupInlineKeyboard)?.rows?.flatMap { row ->
             row.mapNotNull { b -> (b.type as? dev.g000sha256.tdl.dto.InlineKeyboardButtonTypeUrl)?.let { PostLink(b.text.ifBlank { it.url }, it.url) } }
@@ -389,7 +395,7 @@ class Telegram(
             is MessageDocument -> "file"
             else -> ""
         }
-        return PinnedPost(m.id, text.text, links + buttons, m.chatId, kind)
+        return PinnedPost(m.id, text.text, links + buttons, m.chatId, kind, textLinks = placed, buttons = buttons)
     }
 
     suspend fun photoPath(chatId: Long, messageId: Long, full: Boolean): String? {

@@ -125,13 +125,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun filterValues(by: String): List<Pair<String, Int>> {
         val tags = tagsByKey.value
         val f = musicFilter.value
-        return baseTracks.value.filter { matches(it, f, tags, by) }.groupingBy { tagValue(it, by, tags) }.eachCount().entries
+        return withEdits(baseTracks.value).filter { matches(it, f, tags, by) }.groupingBy { tagValue(it, by, tags) }.eachCount().entries
             .sortedWith(compareBy({ it.key == "Unknown" }, { it.key.lowercase() }))
             .map { it.key to it.value }
     }
 
     /** What Music shows: the search / channel / playlist result, narrowed by the filters and sorted. */
-    val tracks: StateFlow<List<TrackRow>> = combine(baseTracks, tagsByKey, musicFilter) { list, tags, f ->
+    /** Rows with the title and artist the user set in the app. */
+    fun withEdits(list: List<TrackRow>, edits: Map<String, app.channelplayer.data.TagEdits.Names> = app.channelplayer.data.TagEdits.all.value): List<TrackRow> =
+        if (edits.isEmpty()) list else list.map { t -> edits[t.key]?.let { e -> t.copy(title = e.title, artist = e.artist) } ?: t }
+
+    val tracks: StateFlow<List<TrackRow>> = combine(baseTracks, tagsByKey, musicFilter, app.channelplayer.data.TagEdits.all) { raw, tags, f, edits ->
+        val list = withEdits(raw, edits)
         val shown = if (f.active) list.filter { matches(it, f, tags, null) } else list
         fun tag(t: TrackRow, by: String) = when (by) { "album" -> tags[t.key]?.album; "genre" -> tags[t.key]?.genre; else -> tags[t.key]?.year }.orEmpty()
         when (f.sort) {
@@ -750,6 +755,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun addToPlaylist(kind: String, name: String, key: String) = viewModelScope.launch {
         val n = name.trim()
         if (n.isEmpty()) return@launch
+        // Several selected items come as one string, one key per line.
+        if ('\n' in key) {
+            val keys = key.split('\n').filter { it.isNotBlank() }
+            var added = 0
+            if (kind == "music") { for (k in keys) if (c.playlists.addTrack(n, k)) added++ } else {
+                val dao = c.db.mediaPlaylists()
+                val old = dao.get(kind, n)?.keys?.split('\n')?.filter { it.isNotBlank() }.orEmpty()
+                val new = keys.filter { it !in old }
+                added = new.size
+                dao.upsert(app.channelplayer.data.MediaPlaylistEntity(kind, n, (old + new).joinToString("\n"), System.currentTimeMillis()))
+            }
+            toast.value = "Added $added to $n"
+            return@launch
+        }
         val added = if (kind == "music") c.playlists.addTrack(n, key) else {
             val dao = c.db.mediaPlaylists()
             val p = dao.get(kind, n)
@@ -810,6 +829,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // Exported playlist files can change outside the app; read them again each time the app opens.
         viewModelScope.launch { c.playlists.refreshQuietly() }
+        app.channelplayer.data.TagEdits.load(getApplication())
     }
 
     /** Shuffles exactly what the Music list shows: a playlist, a search, a channel, or everything. */
@@ -825,6 +845,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun playFrom(list: List<TrackRow>, index: Int) = player.play(list, index)
+
+    // ---------- Selecting several songs, videos or photos ----------
+
+    /** What's selected: the kind ("music", "video" or "photo") and the keys. Null when not selecting. */
+    val selection = MutableStateFlow<Pair<String, Set<String>>?>(null)
+
+    fun toggleSelect(kind: String, key: String) {
+        val cur = selection.value
+        val set = if (cur?.first == kind) cur.second else emptySet()
+        val next = if (key in set) set - key else set + key
+        selection.value = if (next.isEmpty()) null else kind to next
+    }
+
+    fun selectAll(kind: String) {
+        val keys = when (kind) {
+            "music" -> tracks.value.map { it.key }
+            "video" -> videos.value.map { it.key }
+            else -> photos.value.map { it.key }
+        }.toSet()
+        selection.value = if (keys.isEmpty()) null else kind to keys
+    }
+
+    fun clearSelection() { selection.value = null }
+
+    fun selectedTracks(): List<TrackRow> { val s = selection.value?.second ?: return emptyList(); return tracks.value.filter { it.key in s } }
+    fun selectedVideos(): List<VideoRow> { val s = selection.value?.second ?: return emptyList(); return videos.value.filter { it.key in s } }
+    fun selectedPhotos(): List<app.channelplayer.data.PhotoRow> { val s = selection.value?.second ?: return emptyList(); return photos.value.filter { it.key in s } }
+
+    fun preloadMany(keys: List<String>) {
+        c.preloader.preload(keys)
+        toast.value = "Downloading ${keys.size} into the app"
+    }
+
+    /** Set to open the full-screen player (after tapping a song). */
+    val openNowPlaying = MutableStateFlow(false)
+
+    /** True when the song is already fully on the phone (in the app's cache). */
+    suspend fun isDownloaded(key: String): Boolean = runCatching {
+        val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(key)
+        if (chatId == 0L) true else telegram.audioFile(chatId, messageId).local.isDownloadingCompleted
+    }.getOrDefault(false)
 
     suspend fun miniThumb(row: TrackRow): ByteArray? = miniThumb(row.chatId, row.messageId)
     suspend fun miniThumb(chatId: Long, messageId: Long): ByteArray? {
@@ -845,31 +906,167 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- Album covers chosen in the app (never written to files or posts) ----------
 
     val coverVersion = CustomCovers.version
-    /** The song whose "Change cover" dialog is open: key, artist, title. */
-    val coverFor = MutableStateFlow<Triple<String, String, String>?>(null)
+    /** The songs whose "Change cover" dialog is open (one, or several selected), with the first one's artist and title. */
+    data class CoverTarget(val keys: List<String>, val artist: String, val title: String)
+    val coverFor = MutableStateFlow<CoverTarget?>(null)
+    /** The songs whose "Edit tags" dialog is open. */
+    val editTagsFor = MutableStateFlow<List<String>?>(null)
 
     fun isCoverRemoved(key: String) = CustomCovers.isRemoved(getApplication(), key)
     fun hasCustomCover(key: String) = CustomCovers.isCustom(getApplication(), key)
 
     suspend fun searchCovers(term: String): Result<List<CustomCovers.Found>> = runCatching { CustomCovers.search(term) }
 
-    fun setCoverFromUrl(key: String, url: String) = viewModelScope.launch {
-        toast.value = if (CustomCovers.setFromUrl(getApplication(), key, url)) "Cover changed" else "Couldn't download that cover"
-        refreshPlayingCover(key)
+    /** The other songs of this song's album in the same channel (by the album tag), including it. */
+    suspend fun albumKeys(key: String): List<String> {
+        val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(key)
+        val album = c.db.tags().get(chatId, messageId)?.album.orEmpty()
+        if (album.isBlank()) return listOf(key)
+        return (c.db.tags().keysOfAlbum(chatId, album) + key).distinct()
     }
 
-    fun setCoverFromPhone(key: String, uri: android.net.Uri) = viewModelScope.launch {
-        toast.value = if (CustomCovers.setFromUri(getApplication(), key, uri)) "Cover changed" else "Couldn't read that picture"
-        refreshPlayingCover(key)
+    suspend fun tagOf(key: String): app.channelplayer.data.TagEntity? {
+        val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(key)
+        return c.db.tags().get(chatId, messageId)
     }
 
-    fun removeCover(key: String) = viewModelScope.launch {
-        CustomCovers.remove(getApplication(), key); toast.value = "Cover removed"; refreshPlayingCover(key)
+    fun setCoverFromUrl(keys: List<String>, url: String, toTelegram: Boolean) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val first = keys.firstOrNull() ?: return@launch
+        if (!CustomCovers.setFromUrl(ctx, first, url)) { toast.value = "Couldn't download that cover"; return@launch }
+        copyCover(first, keys.drop(1))
+        afterCoverChange(keys, toTelegram)
     }
 
-    fun resetCover(key: String) = viewModelScope.launch {
-        CustomCovers.reset(getApplication(), key); toast.value = "Back to the song's own cover"; refreshPlayingCover(key)
+    fun setCoverFromPhone(keys: List<String>, uri: android.net.Uri, toTelegram: Boolean) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val first = keys.firstOrNull() ?: return@launch
+        if (!CustomCovers.setFromUri(ctx, first, uri)) { toast.value = "Couldn't read that picture"; return@launch }
+        copyCover(first, keys.drop(1))
+        afterCoverChange(keys, toTelegram)
     }
+
+    private suspend fun copyCover(from: String, to: List<String>) {
+        val ctx = getApplication<Application>()
+        val path = CustomCovers.bigPath(ctx, from) ?: return
+        val bytes = withContext(Dispatchers.IO) { java.io.File(path).readBytes() }
+        for (k in to) CustomCovers.set(ctx, k, bytes)
+    }
+
+    private fun afterCoverChange(keys: List<String>, toTelegram: Boolean) {
+        toast.value = if (keys.size > 1) "Cover changed for ${keys.size} songs" else "Cover changed"
+        keys.forEach { refreshPlayingCover(it) }
+        if (toTelegram) queueTelegramWrites(keys)
+    }
+
+    fun removeCover(keys: List<String>, toTelegram: Boolean) = viewModelScope.launch {
+        keys.forEach { CustomCovers.remove(getApplication(), it); refreshPlayingCover(it) }
+        toast.value = "Cover removed"
+        if (toTelegram) queueTelegramWrites(keys)
+    }
+
+    fun resetCover(keys: List<String>) = viewModelScope.launch {
+        keys.forEach { CustomCovers.reset(getApplication(), it); refreshPlayingCover(it) }
+        toast.value = "Back to the song's own cover"
+    }
+
+    // ---------- Tags edited in the app, and written into the songs in Telegram ----------
+
+    data class SongTags(
+        val key: String, val fileName: String,
+        val title: String, val artist: String, val album: String, val year: String, val genre: String,
+    )
+
+    /** The current tags of these songs, as the app shows them. */
+    suspend fun songTags(keys: List<String>): List<SongTags> {
+        val rows = withEdits(keys.chunked(500).flatMap { c.db.tracks().byKeys(it) }).associateBy { it.key }
+        val tags = tagsByKey.value
+        return keys.mapNotNull { k ->
+            val r = rows[k] ?: return@mapNotNull null
+            val g = tags[k] ?: tagOf(k)
+            SongTags(k, r.fileName, r.title.ifBlank { r.displayTitle }, r.artist, g?.album.orEmpty(), g?.year.orEmpty(), g?.genre.orEmpty())
+        }
+    }
+
+    fun suggestTags(t: SongTags): SongTags {
+        val s = app.channelplayer.data.TagEdits.suggest(app.channelplayer.data.TagEdits.Tags(t.title, t.artist, t.album, t.year, t.genre), t.fileName)
+        return t.copy(title = s.title, artist = s.artist, album = s.album, year = s.year, genre = s.genre)
+    }
+
+    /** Saves reviewed tags: in the app at once, and into the songs in Telegram when asked. */
+    fun saveTags(changed: List<SongTags>, toTelegram: Boolean) = viewModelScope.launch {
+        if (changed.isEmpty()) return@launch
+        val ctx = getApplication<Application>()
+        app.channelplayer.data.TagEdits.set(ctx, changed.associate { it.key to app.channelplayer.data.TagEdits.Names(it.title, it.artist) })
+        for (t in changed) {
+            val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(t.key)
+            c.db.tags().upsert(app.channelplayer.data.TagEntity(chatId, messageId, t.album.trim(), t.genre.trim(), t.year.trim()))
+        }
+        toast.value = if (changed.size == 1) "Tags saved" else "Tags saved for ${changed.size} songs"
+        if (toTelegram) queueTelegramWrites(changed.map { it.key })
+    }
+
+    data class WriteState(
+        val running: Boolean = false,
+        val done: Int = 0,
+        val total: Int = 0,
+        val current: String = "",
+        val appOnly: Int = 0,
+        val failed: List<String> = emptyList(),
+    )
+    val writeState = MutableStateFlow(WriteState())
+    private val writeQueue = java.util.concurrent.ConcurrentLinkedQueue<String>()
+    private var writeJob: kotlinx.coroutines.Job? = null
+
+    /** Queues songs to be put back into their Telegram posts with the app's tags and cover, one at a time. */
+    fun queueTelegramWrites(keys: List<String>) {
+        val fresh = keys.filter { k -> !app.channelplayer.playback.isVideoKey(k) && k !in writeQueue }
+        if (fresh.isEmpty()) return
+        writeQueue.addAll(fresh)
+        val st = writeState.value
+        writeState.value = if (st.running) st.copy(total = st.total + fresh.size) else WriteState(running = true, total = fresh.size)
+        if (writeJob?.isActive == true) return
+        writeJob = viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            while (true) {
+                val key = writeQueue.poll() ?: break
+                val tags = songTags(listOf(key)).firstOrNull()
+                writeState.value = writeState.value.copy(current = tags?.let { "${it.artist} – ${it.title}" } ?: "")
+                val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(key)
+                if (tags == null) { writeState.value = writeState.value.copy(done = writeState.value.done + 1); continue }
+                val why = c.songWriter.whyNot(chatId, messageId)
+                if (why != null) {
+                    writeState.value = writeState.value.copy(done = writeState.value.done + 1, appOnly = writeState.value.appOnly + 1)
+                    continue
+                }
+                val change = app.channelplayer.data.SongWriter.Change(
+                    tags.title, tags.artist, tags.album, tags.year, tags.genre,
+                    coverPath = CustomCovers.bigPath(ctx, key),
+                    removeCover = CustomCovers.isRemoved(ctx, key),
+                )
+                val err = c.songWriter.write(chatId, messageId, change)
+                writeState.value = writeState.value.copy(
+                    done = writeState.value.done + 1,
+                    failed = if (err != null) writeState.value.failed + "${tags.title}: $err" else writeState.value.failed,
+                )
+            }
+            val st2 = writeState.value
+            writeState.value = st2.copy(running = false, current = "")
+            toast.value = buildString {
+                append("Saved ${st2.done - st2.appOnly - st2.failed.size} songs into Telegram")
+                if (st2.appOnly > 0) append(", ${st2.appOnly} kept in the app only (can't edit those posts)")
+                if (st2.failed.isNotEmpty()) append(", ${st2.failed.size} failed")
+            }
+        }
+    }
+
+    fun stopTelegramWrites() {
+        writeQueue.clear()
+        writeJob?.cancel()
+        writeState.value = writeState.value.copy(running = false, current = "")
+    }
+
+    fun dismissWriteState() { writeState.value = WriteState() }
 
     private fun refreshPlayingCover(key: String) {
         if (player.state.value.mediaId == key) player.refreshArtwork()
@@ -890,7 +1087,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun missingCoverRows(): List<TrackRow> {
         val ctx = getApplication<Application>()
         val missing = withContext(Dispatchers.IO) { c.db.tracks().keysWithoutCover().toHashSet() }
-        return tracks.value.filter { it.key in missing && !CustomCovers.isCustom(ctx, it.key) && it.artist.isNotBlank() }
+        return tracks.value.filter { it.key in missing && !CustomCovers.isCustom(ctx, it.key) && (it.artist.isNotBlank() || it.fileName.contains(" - ")) }
     }
 
     fun findMissingCovers() {
@@ -900,7 +1097,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             coverFind.value = CoverFind(running = true, total = todo.size)
             for ((i, t) in todo.withIndex()) {
                 val match = try {
-                    CustomCovers.closeMatch(t.artist, t.displayTitle)
+                    CustomCovers.bestMatch(t.artist, t.title, tagsByKey.value[t.key]?.album.orEmpty(), t.fileName)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -910,11 +1107,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 coverFind.value = coverFind.value.copy(
                     checked = i + 1,
-                    found = if (match != null) coverFind.value.found + (t to match) else coverFind.value.found,
+                    found = if (match != null) (coverFind.value.found + (t to match)).sortedBy { it.second.sure } else coverFind.value.found,
                     error = if (match != null) null else coverFind.value.error,
                 )
-                // The search service allows about 20 searches a minute.
-                delay(3_200)
             }
             coverFind.value = coverFind.value.copy(running = false)
         }
@@ -926,12 +1121,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Applies the reviewed covers and removes them from the list. */
-    fun applyFoundCovers(keys: Set<String>) = viewModelScope.launch {
+    fun applyFoundCovers(keys: Set<String>, toTelegram: Boolean) = viewModelScope.launch {
         val chosen = coverFind.value.found.filter { it.first.key in keys }
-        var ok = 0
-        for ((t, f) in chosen) if (CustomCovers.setFromUrl(getApplication(), t.key, f.bigUrl)) ok++
+        val done = ArrayList<String>()
+        for ((t, f) in chosen) if (CustomCovers.setFromUrl(getApplication(), t.key, f.bigUrl)) done += t.key
         coverFind.value = coverFind.value.copy(found = coverFind.value.found.filter { it.first.key !in keys })
-        toast.value = "Added $ok covers"
+        toast.value = "Added ${done.size} covers"
+        if (toTelegram) queueTelegramWrites(done)
     }
 
     fun dropFoundCovers() { coverFind.value = coverFind.value.copy(found = emptyList()) }

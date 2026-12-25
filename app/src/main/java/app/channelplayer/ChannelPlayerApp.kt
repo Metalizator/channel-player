@@ -41,6 +41,7 @@ class AppContainer(app: Application) {
     val updates = UpdateManager(app, telegram)
     val saver = MediaSaver(app, telegram)
     val sync = FolderSync(app, prefs, db, telegram, library)
+    val songWriter = app.channelplayer.data.SongWriter(app, prefs, db, telegram, library)
     val playlists = Playlists(app, prefs, db)
 
     init {
