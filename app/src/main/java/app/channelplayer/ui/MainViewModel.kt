@@ -1,6 +1,8 @@
 package app.channelplayer.ui
 
 import app.channelplayer.data.CustomCovers
+import app.channelplayer.data.SongWriter
+import app.channelplayer.data.TagEdits
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
@@ -132,10 +134,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** What Music shows: the search / channel / playlist result, narrowed by the filters and sorted. */
     /** Rows with the title and artist the user set in the app. */
-    fun withEdits(list: List<TrackRow>, edits: Map<String, app.channelplayer.data.TagEdits.Names> = app.channelplayer.data.TagEdits.all.value): List<TrackRow> =
+    fun withEdits(list: List<TrackRow>, edits: Map<String, TagEdits.Names> = TagEdits.all.value): List<TrackRow> =
         if (edits.isEmpty()) list else list.map { t -> edits[t.key]?.let { e -> t.copy(title = e.title, artist = e.artist) } ?: t }
 
-    val tracks: StateFlow<List<TrackRow>> = combine(baseTracks, tagsByKey, musicFilter, app.channelplayer.data.TagEdits.all) { raw, tags, f, edits ->
+    val tracks: StateFlow<List<TrackRow>> = combine(baseTracks, tagsByKey, musicFilter, TagEdits.all) { raw, tags, f, edits ->
         val list = withEdits(raw, edits)
         val shown = if (f.active) list.filter { matches(it, f, tags, null) } else list
         fun tag(t: TrackRow, by: String) = when (by) { "album" -> tags[t.key]?.album; "genre" -> tags[t.key]?.genre; else -> tags[t.key]?.year }.orEmpty()
@@ -829,7 +831,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // Exported playlist files can change outside the app; read them again each time the app opens.
         viewModelScope.launch { c.playlists.refreshQuietly() }
-        app.channelplayer.data.TagEdits.load(getApplication())
+        TagEdits.load(getApplication())
     }
 
     /** Shuffles exactly what the Music list shows: a playlist, a search, a channel, or everything. */
@@ -989,7 +991,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun suggestTags(t: SongTags): SongTags {
-        val s = app.channelplayer.data.TagEdits.suggest(app.channelplayer.data.TagEdits.Tags(t.title, t.artist, t.album, t.year, t.genre), t.fileName)
+        val s = TagEdits.suggest(TagEdits.Tags(t.title, t.artist, t.album, t.year, t.genre), t.fileName)
         return t.copy(title = s.title, artist = s.artist, album = s.album, year = s.year, genre = s.genre)
     }
 
@@ -997,7 +999,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun saveTags(changed: List<SongTags>, toTelegram: Boolean) = viewModelScope.launch {
         if (changed.isEmpty()) return@launch
         val ctx = getApplication<Application>()
-        app.channelplayer.data.TagEdits.set(ctx, changed.associate { it.key to app.channelplayer.data.TagEdits.Names(it.title, it.artist) })
+        TagEdits.set(ctx, changed.associate { it.key to TagEdits.Names(it.title, it.artist) })
         for (t in changed) {
             val (chatId, messageId) = app.channelplayer.playback.parseMediaKey(t.key)
             c.db.tags().upsert(app.channelplayer.data.TagEntity(chatId, messageId, t.album.trim(), t.genre.trim(), t.year.trim()))
@@ -1039,7 +1041,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     writeState.value = writeState.value.copy(done = writeState.value.done + 1, appOnly = writeState.value.appOnly + 1)
                     continue
                 }
-                val change = app.channelplayer.data.SongWriter.Change(
+                val change = SongWriter.Change(
                     tags.title, tags.artist, tags.album, tags.year, tags.genre,
                     coverPath = CustomCovers.bigPath(ctx, key),
                     removeCover = CustomCovers.isRemoved(ctx, key),

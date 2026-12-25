@@ -11,6 +11,7 @@ import app.channelplayer.data.MediaSaver
 import app.channelplayer.data.UpdateManager
 import app.channelplayer.data.FolderSync
 import app.channelplayer.data.Playlists
+import app.channelplayer.data.SongWriter
 import app.channelplayer.sync.SyncWorker
 import app.channelplayer.playback.PlayerConnection
 import kotlinx.coroutines.CoroutineScope
@@ -41,7 +42,7 @@ class AppContainer(app: Application) {
     val updates = UpdateManager(app, telegram)
     val saver = MediaSaver(app, telegram)
     val sync = FolderSync(app, prefs, db, telegram, library)
-    val songWriter = app.channelplayer.data.SongWriter(app, prefs, db, telegram, library)
+    val songWriter = SongWriter(app, prefs, db, telegram, library)
     val playlists = Playlists(app, prefs, db)
 
     init {
