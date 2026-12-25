@@ -137,8 +137,27 @@ class TelegramDataSource(private val telegram: Telegram) : BaseDataSource(/* isN
         }
     }
 
-    class Factory(private val telegram: Telegram) : DataSource.Factory {
-        override fun createDataSource(): DataSource = TelegramDataSource(telegram)
+    /** tg:// links stream from Telegram; anything else (a file opened from another app) is read normally. */
+    class Factory(private val telegram: Telegram, private val context: android.content.Context) : DataSource.Factory {
+        override fun createDataSource(): DataSource =
+            Switching(TelegramDataSource(telegram), androidx.media3.datasource.DefaultDataSource.Factory(context).createDataSource())
+    }
+
+    private class Switching(private val tg: DataSource, private val other: DataSource) : DataSource {
+        private var current: DataSource? = null
+        override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) {
+            tg.addTransferListener(transferListener)
+            other.addTransferListener(transferListener)
+        }
+        override fun open(dataSpec: DataSpec): Long {
+            val source = if (dataSpec.uri.scheme == "tg") tg else other
+            current = source
+            return source.open(dataSpec)
+        }
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int = current?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+        override fun getUri(): Uri? = current?.uri
+        override fun getResponseHeaders(): Map<String, List<String>> = current?.responseHeaders ?: emptyMap()
+        override fun close() { current?.close(); current = null }
     }
 
     companion object {

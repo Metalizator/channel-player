@@ -195,6 +195,31 @@ class PlayerConnection(context: Context) {
         c.play()
     }
 
+    /**
+     * Plays a file another app opened or shared with this one (for example a song from Telegram's
+     * "Open with" or "Share"). It gets a made-up key with chat 0, so nothing tries to find it in a channel.
+     */
+    fun playExternal(uri: android.net.Uri, title: String, isVideo: Boolean) = withController { c ->
+        val fakeId = -(kotlin.math.abs(uri.toString().hashCode().toLong()) + 1)
+        val item = MediaItem.Builder()
+            .setMediaId((if (isVideo) "v:" else "") + "0:$fakeId")
+            .setUri(uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setIsPlayable(true)
+                    .setIsBrowsable(false)
+                    .apply { if (isVideo) setMediaType(MediaMetadata.MEDIA_TYPE_VIDEO) }
+                    .build()
+            )
+            .build()
+        setVideoEnabled(isVideo)
+        c.shuffleModeEnabled = false
+        c.setMediaItems(listOf(item), 0, 0)
+        c.prepare()
+        c.play()
+    }
+
     /** Turning video off while it plays in the background saves battery. */
     fun setVideoEnabled(enabled: Boolean) = withController { c ->
         c.trackSelectionParameters = c.trackSelectionParameters.buildUpon()

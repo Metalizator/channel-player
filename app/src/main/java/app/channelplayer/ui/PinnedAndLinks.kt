@@ -87,14 +87,15 @@ fun AddByLinkDialog(vm: MainViewModel, onClose: () -> Unit) {
 @Composable
 fun PinnedPostsDialog(vm: MainViewModel) {
     val chatId by vm.pinnedFor.collectAsStateWithLifecycle()
-    val id = chatId ?: return
+    val stack by vm.postStack.collectAsStateWithLifecycle()
+    // Also opens on its own for a post link shared from Telegram.
+    val id = chatId ?: stack.lastOrNull()?.chatId ?: return
     val channels by vm.channels.collectAsStateWithLifecycle()
     val posts by vm.pinned.collectAsStateWithLifecycle()
     val error by vm.pinnedError.collectAsStateWithLifecycle()
-    val stack by vm.postStack.collectAsStateWithLifecycle()
     val loading by vm.linkLoading.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    LaunchedEffect(id) { vm.postStack.value = emptyList(); vm.loadPinned(id) }
+    LaunchedEffect(chatId) { val c = chatId; if (c != null) { vm.postStack.value = emptyList(); vm.loadPinned(c) } }
     val close = { vm.pinnedFor.value = null; vm.postStack.value = emptyList() }
     val back = { vm.postStack.value = vm.postStack.value.dropLast(1) }
     androidx.activity.compose.BackHandler(stack.isNotEmpty()) { back() }

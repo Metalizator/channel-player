@@ -85,7 +85,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val container = application.container
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(TelegramDataSource.Factory(container.telegram)))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(TelegramDataSource.Factory(container.telegram, this)))
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)

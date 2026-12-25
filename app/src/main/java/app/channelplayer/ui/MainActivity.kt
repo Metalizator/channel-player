@@ -49,9 +49,38 @@ class MainActivity : ComponentActivity() {
             // Needed on old Android versions to save songs and videos to the phone.
             notificationPermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
+        if (savedInstanceState == null) handleIncoming(intent)
         setContent {
             ChannelPlayerTheme {
                 Surface(Modifier.fillMaxSize()) { Root(vm) }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleIncoming(intent)
+    }
+
+    /**
+     * Songs and videos opened from other apps ("Open with" or "Share" in Telegram, a file manager…)
+     * play here, and a shared t.me post link opens that post.
+     */
+    private fun handleIncoming(intent: android.content.Intent?) {
+        intent ?: return
+        val type = intent.type.orEmpty()
+        when (intent.action) {
+            android.content.Intent.ACTION_VIEW -> intent.data?.let { vm.openExternal(this, it, type) }
+            android.content.Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                val stream = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                else intent.getParcelableExtra(android.content.Intent.EXTRA_STREAM) as? android.net.Uri
+                if (stream != null) vm.openExternal(this, stream, type)
+                else intent.getStringExtra(android.content.Intent.EXTRA_TEXT)?.let { text ->
+                    val link = Regex("""(https?://)?(t|telegram)\.me/\S+""").find(text)?.value
+                    if (link != null) vm.openLink(this, if (link.startsWith("http")) link else "https://$link")
+                    else vm.toast.value = "That isn't a Telegram post link"
+                }
             }
         }
     }
