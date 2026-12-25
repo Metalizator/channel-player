@@ -52,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -274,6 +275,7 @@ fun NowPlayingScreen(vm: MainViewModel, onClose: () -> Unit) {
         loading?.let {
             Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        now.mediaId?.let { PreloadBar(vm, it, Modifier.padding(horizontal = 24.dp)) }
         Spacer(Modifier.height(12.dp))
         NeighbourLine("Previous", now.previousTitle) { vm.player.previous() }
         NeighbourLine("Next", now.nextTitle) { vm.player.next() }
@@ -392,7 +394,9 @@ private fun Cover(vm: MainViewModel, now: NowPlaying) {
         contentAlignment = Alignment.Center,
     ) {
         val b = image
-        if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        val retro by vm.prefs.retro.collectAsStateWithLifecycle()
+        if (retro) Cassette(now.title, now.artist, now.isPlaying, b)
+        else if (b != null) Image(b, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         else Icon(Icons.Default.MusicNote, null, Modifier.size(96.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         seekFlash?.let {
             Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)) {
@@ -524,6 +528,58 @@ private fun SeekWaves(key: String, position: Long, duration: Long, onScrub: (Lon
                 size = androidx.compose.ui.geometry.Size(barW, bh),
                 cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW / 2, barW / 2),
             )
+        }
+    }
+}
+
+
+/** Retro mode: the cover becomes a cassette whose reels turn while it plays. */
+@Composable
+private fun Cassette(title: String, artist: String, playing: Boolean, cover: ImageBitmap?) {
+    val spin = remember { Animatable(0f) }
+    LaunchedEffect(playing) {
+        if (playing) while (true) {
+            spin.animateTo(spin.value + 360f, androidx.compose.animation.core.tween(2_400, easing = androidx.compose.animation.core.LinearEasing))
+        }
+    }
+    val label = MaterialTheme.colorScheme.primary
+    Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xFF15121C)), contentAlignment = Alignment.Center) {
+        androidx.compose.foundation.Canvas(Modifier.fillMaxWidth(0.92f).aspectRatio(1.58f)) {
+            val w = size.width; val h = size.height
+            val r = androidx.compose.ui.geometry.CornerRadius(w * 0.04f)
+            drawRoundRect(androidx.compose.ui.graphics.Color(0xFF2B2833), cornerRadius = r)
+            drawRoundRect(androidx.compose.ui.graphics.Color(0xFF3D3947), topLeft = androidx.compose.ui.geometry.Offset(w * 0.03f, h * 0.04f),
+                size = androidx.compose.ui.geometry.Size(w * 0.94f, h * 0.62f), cornerRadius = r)
+            // Label stripe
+            drawRect(androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(label, label.copy(alpha = 0.6f))),
+                topLeft = androidx.compose.ui.geometry.Offset(w * 0.06f, h * 0.08f), size = androidx.compose.ui.geometry.Size(w * 0.88f, h * 0.13f))
+            // Window
+            drawRoundRect(androidx.compose.ui.graphics.Color(0xFF0E0C12), topLeft = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.28f),
+                size = androidx.compose.ui.geometry.Size(w * 0.52f, h * 0.3f), cornerRadius = androidx.compose.ui.geometry.CornerRadius(h * 0.15f))
+            // Reels
+            for (cx in listOf(w * 0.33f, w * 0.67f)) {
+                val c = androidx.compose.ui.geometry.Offset(cx, h * 0.43f)
+                drawCircle(androidx.compose.ui.graphics.Color(0xFF6E5A3C), radius = h * 0.13f, center = c)
+                drawCircle(androidx.compose.ui.graphics.Color(0xFFEDE7DA), radius = h * 0.075f, center = c)
+                rotate(spin.value, pivot = c) {
+                    for (k in 0 until 6) {
+                        rotate(k * 60f, pivot = c) {
+                            drawRect(androidx.compose.ui.graphics.Color(0xFF2B2833), topLeft = androidx.compose.ui.geometry.Offset(c.x - h * 0.008f, c.y - h * 0.07f),
+                                size = androidx.compose.ui.geometry.Size(h * 0.016f, h * 0.035f))
+                        }
+                    }
+                }
+            }
+            // Bottom trapezoid with screw holes
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(w * 0.2f, h); lineTo(w * 0.26f, h * 0.76f); lineTo(w * 0.74f, h * 0.76f); lineTo(w * 0.8f, h); close()
+            }
+            drawPath(path, androidx.compose.ui.graphics.Color(0xFF221F29))
+            for (x in listOf(0.33f, 0.45f, 0.55f, 0.67f)) drawCircle(androidx.compose.ui.graphics.Color(0xFF0E0C12), radius = h * 0.022f, center = androidx.compose.ui.geometry.Offset(w * x, h * 0.9f))
+        }
+        Column(Modifier.fillMaxWidth(0.8f).padding(bottom = 150.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(listOf(artist, title).filter { it.isNotBlank() }.joinToString(" – "), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.labelLarge)
         }
     }
 }

@@ -88,17 +88,38 @@ fun WebImage(url: String, modifier: Modifier) {
     }
 }
 
-/** A cover shown big, after a long press. Tap anywhere to close. */
+/**
+ * Covers shown big after a long press: swipe left and right between them, and tap Select at the
+ * bottom to use the one on screen.
+ */
 @Composable
-fun BigCover(url: String, caption: String, onClose: () -> Unit) {
+fun BigCovers(
+    covers: List<CustomCovers.Found>,
+    start: Int,
+    selectLabel: String = "Select",
+    caption: (Int) -> String = { i -> covers[i].let { f -> listOf(f.album, f.artist, f.year).filter { it.isNotBlank() }.joinToString(" · ") } },
+    onSelect: (Int) -> Unit,
+    onClose: () -> Unit,
+) {
+    if (covers.isEmpty()) return
+    val pager = androidx.compose.foundation.pager.rememberPagerState(initialPage = start.coerceIn(0, covers.lastIndex)) { covers.size }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
-            Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.92f)).clickable(onClick = onClose).padding(16.dp),
+            Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.94f)).padding(16.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            WebImage(url, Modifier.fillMaxWidth().aspectRatio(1f))
-            Text(caption, color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp))
+            androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxWidth().weight(1f)) { i ->
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                    WebImage(covers[i].bigUrl, Modifier.fillMaxWidth().aspectRatio(1f))
+                    Text(caption(i), color = androidx.compose.ui.graphics.Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 12.dp))
+                }
+            }
+            Text("${pager.currentPage + 1} of ${covers.size} · swipe for more", color = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedButton(onClick = onClose, modifier = Modifier.weight(1f)) { Text("Back", color = androidx.compose.ui.graphics.Color.White) }
+                androidx.compose.material3.Button(onClick = { onSelect(pager.currentPage) }, modifier = Modifier.weight(1f)) { Text(selectLabel) }
+            }
         }
     }
 }
@@ -142,7 +163,7 @@ fun ChangeCoverDialog(vm: MainViewModel) {
     var error by remember(first) { mutableStateOf<String?>(null) }
     var searching by remember(first) { mutableStateOf(false) }
     var searchNo by remember(first) { mutableStateOf(0) }
-    var big by remember { mutableStateOf<CustomCovers.Found?>(null) }
+    var big by remember { mutableStateOf(-1) }
     val keys = when {
         t.keys.size > 1 -> t.keys
         wholeAlbum -> albumKeys
@@ -157,7 +178,8 @@ fun ChangeCoverDialog(vm: MainViewModel) {
         vm.searchCovers(term).onSuccess { results = it }.onFailure { error = "Couldn't search. Check the internet connection." }
         searching = false
     }
-    big?.let { f -> BigCover(f.bigUrl, listOf(f.album, f.artist, f.year).filter { it.isNotBlank() }.joinToString(" · ")) { big = null } }
+    val found = results.orEmpty()
+    if (big >= 0 && found.isNotEmpty()) BigCovers(found, big, onSelect = { i -> vm.setCoverFromUrl(keys, found[i].bigUrl, toTelegram); big = -1; close() }, onClose = { big = -1 })
     AlertDialog(
         onDismissRequest = close,
         title = { Text(if (t.keys.size > 1) "Change cover of ${t.keys.size} songs" else "Change cover") },
@@ -191,8 +213,9 @@ fun ChangeCoverDialog(vm: MainViewModel) {
                 results?.takeIf { it.isNotEmpty() }?.let { list ->
                     Text("Tap a cover to use it · hold to see it big", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     LazyVerticalGrid(GridCells.Fixed(3), Modifier.height(320.dp)) {
-                        items(list, key = { it.bigUrl }) { f ->
-                            Column(Modifier.padding(3.dp).combinedClickable(onClick = { vm.setCoverFromUrl(keys, f.bigUrl, toTelegram); close() }, onLongClick = { big = f })) {
+                        items(list.size, key = { list[it].bigUrl }) { idx ->
+                            val f = list[idx]
+                            Column(Modifier.padding(3.dp).combinedClickable(onClick = { vm.setCoverFromUrl(keys, f.bigUrl, toTelegram); close() }, onLongClick = { big = idx })) {
                                 WebImage(f.smallUrl, Modifier.fillMaxWidth().aspectRatio(1f))
                                 Text(f.album.ifBlank { f.title }, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Text(listOf(f.artist, f.year).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -240,9 +263,15 @@ fun CoverFinderDialog(vm: MainViewModel, onClose: () -> Unit) {
     val missing by produceState<Int?>(null) { value = vm.missingCoverRows().size }
     val ticked = remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var toTelegram by remember { mutableStateOf(true) }
-    var big by remember { mutableStateOf<CustomCovers.Found?>(null) }
+    var big by remember { mutableStateOf(-1) }
     fun isTicked(key: String, sure: Int) = ticked.value[key] ?: (sure > 0)
-    big?.let { f -> BigCover(f.bigUrl, listOf(f.album, f.artist, f.year).filter { it.isNotBlank() }.joinToString(" · ")) { big = null } }
+    if (big >= 0 && big < st.found.size) BigCovers(
+        st.found.map { it.second }, big,
+        selectLabel = "Tick this one",
+        caption = { i -> st.found[i].let { (t, f) -> "${t.displayArtist} – ${t.displayTitle}\n" + listOf(f.album, f.year).filter { it.isNotBlank() }.joinToString(" · ") } },
+        onSelect = { i -> ticked.value = ticked.value + (st.found[i].first.key to true); big = -1 },
+        onClose = { big = -1 },
+    )
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text("Find missing covers") },
@@ -268,14 +297,15 @@ fun CoverFinderDialog(vm: MainViewModel, onClose: () -> Unit) {
                         style = MaterialTheme.typography.labelMedium,
                     )
                     LazyColumn(Modifier.heightIn(max = 340.dp)) {
-                        items(st.found, key = { it.first.key }) { (t, f) ->
+                        items(st.found.size, key = { st.found[it].first.key }) { idx ->
+                            val (t, f) = st.found[idx]
                             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Checkbox(
                                     checked = isTicked(t.key, f.sure),
                                     onCheckedChange = { on -> ticked.value = ticked.value + (t.key to on) },
                                     enabled = !st.running,
                                 )
-                                Box(Modifier.combinedClickable(onClick = { ticked.value = ticked.value + (t.key to !isTicked(t.key, f.sure)) }, onLongClick = { big = f })) {
+                                Box(Modifier.combinedClickable(onClick = { ticked.value = ticked.value + (t.key to !isTicked(t.key, f.sure)) }, onLongClick = { big = idx })) {
                                     WebImage(f.smallUrl, Modifier.size(56.dp))
                                 }
                                 Column(Modifier.padding(start = 8.dp).weight(1f)) {

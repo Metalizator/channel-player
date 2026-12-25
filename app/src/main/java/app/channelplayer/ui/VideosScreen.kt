@@ -219,6 +219,7 @@ private fun VideoCard(vm: MainViewModel, v: VideoRow, list: List<VideoRow>, modi
                     )
                 }
             }
+            PreloadBar(vm, v.key, Modifier.align(Alignment.TopCenter))
             if (v.positionMs > 0 && v.progress > 0f) {
                 LinearProgressIndicator(
                     progress = { v.progress },

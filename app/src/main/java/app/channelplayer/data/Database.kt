@@ -516,8 +516,9 @@ interface PhoneCopyDao {
     entities = [
         TrackEntity::class, ChannelEntity::class, VideoEntity::class, PositionEntity::class, PhotoEntity::class,
         SyncEntity::class, PlaylistEntity::class, TagEntity::class, MediaPlaylistEntity::class, PhoneCopyEntity::class,
+        PlayStatEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = true,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -531,6 +532,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun tags(): TagDao
     abstract fun mediaPlaylists(): MediaPlaylistDao
     abstract fun phoneCopies(): PhoneCopyDao
+    abstract fun stats(): PlayStatDao
 
     companion object {
         /** Adds the videos table. Channels that finished scanning continue with the new video phase. */
@@ -623,6 +625,16 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         /** Songs copied to the phone for channels saved there. */
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `play_stats` (`mediaId` TEXT NOT NULL, `chatId` INTEGER NOT NULL, `title` TEXT NOT NULL, " +
+                        "`artist` TEXT NOT NULL, `isVideo` INTEGER NOT NULL, `plays` INTEGER NOT NULL, `ms` INTEGER NOT NULL, " +
+                        "`last` INTEGER NOT NULL, PRIMARY KEY(`mediaId`))"
+                )
+            }
+        }
+
         private val MIGRATION_9_10 = object : Migration(9, 10) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -634,7 +646,38 @@ abstract class AppDatabase : RoomDatabase() {
 
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "library.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
                 .build()
     }
+}
+
+/** How long and how often something was played, for the listening stats. */
+@Entity(tableName = "play_stats")
+data class PlayStatEntity(
+    @androidx.room.PrimaryKey val mediaId: String,
+    val chatId: Long,
+    val title: String,
+    val artist: String,
+    val isVideo: Boolean,
+    val plays: Int,
+    val ms: Long,
+    val last: Long,
+)
+
+@Dao
+interface PlayStatDao {
+    @Query("INSERT OR IGNORE INTO play_stats (mediaId, chatId, title, artist, isVideo, plays, ms, last) VALUES (:id, :chatId, :title, :artist, :isVideo, 0, 0, 0)")
+    suspend fun ensure(id: String, chatId: Long, title: String, artist: String, isVideo: Boolean)
+
+    @Query("UPDATE play_stats SET ms = ms + :ms, plays = plays + :plays, last = :now, title = :title, artist = :artist WHERE mediaId = :id")
+    suspend fun bump(id: String, ms: Long, plays: Int, now: Long, title: String, artist: String)
+
+    @androidx.room.Transaction
+    suspend fun add(id: String, chatId: Long, title: String, artist: String, isVideo: Boolean, ms: Long, plays: Int) {
+        ensure(id, chatId, title, artist, isVideo)
+        bump(id, ms, plays, System.currentTimeMillis(), title, artist)
+    }
+
+    @Query("SELECT * FROM play_stats")
+    suspend fun all(): List<PlayStatEntity>
 }

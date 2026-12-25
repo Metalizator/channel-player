@@ -116,7 +116,10 @@ fun SettingsScreen(vm: MainViewModel) {
         BackupSection(vm)
 
         HorizontalDivider()
-        UpdatesSection(vm)
+        HiddenModeSettings(vm)
+
+        HorizontalDivider()
+        AboutSection(vm)
 
         HorizontalDivider()
         SectionTitle("Account", "Sign out ends this phone's Telegram session for the app. Your channels in Telegram aren't touched.")
@@ -297,7 +300,6 @@ private fun PlaylistsSection(vm: MainViewModel) {
             "M3U files there are read every time the app opens.\n\n" +
             "Missing shows songs from a playlist that aren't in your channels yet.",
     )
-    Button(onClick = { vm.refreshPlaylists() }, modifier = Modifier.fillMaxWidth()) { Text("Refresh playlists") }
     if (message.isNotBlank()) Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     playlists.filter { it.matched < it.total }.forEach { p ->
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -380,15 +382,14 @@ private fun ApiKeysSection(vm: MainViewModel) {
 }
 
 @Composable
-private fun UpdatesSection(vm: MainViewModel) {
-    val state by vm.updateState.collectAsStateWithLifecycle()
+private fun AboutSection(vm: MainViewModel) {
     var showIds by remember { mutableStateOf(false) }
-    // Developer tools stay hidden until the version line is tapped 7 times.
+    // Developer tools stay hidden until the creator's name is tapped 7 times.
     var devTaps by remember { mutableStateOf(0) }
     var devMode by remember { mutableStateOf(vm.prefs.developerMode) }
-    SectionTitle("Updates")
+    SectionTitle("About")
     Text(
-        "Version 0.1.${vm.currentBuild} (build ${vm.currentBuild})",
+        "TG Media Player by Metalizator",
         style = MaterialTheme.typography.bodyMedium,
         modifier = Modifier.clickable(
             interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
@@ -401,22 +402,7 @@ private fun UpdatesSection(vm: MainViewModel) {
             }
         },
     )
-    Text(
-        when (val s = state) {
-            is app.channelplayer.data.UpdateState.Checking -> "Checking…"
-            is app.channelplayer.data.UpdateState.UpToDate -> "You have the latest version."
-            is app.channelplayer.data.UpdateState.Available -> "Build ${s.update.build} is available."
-            is app.channelplayer.data.UpdateState.Downloading -> "Downloading build ${s.update.build}…"
-            is app.channelplayer.data.UpdateState.Failed -> s.message
-            is app.channelplayer.data.UpdateState.NotConfigured -> "This build has no updates channel set."
-            else -> ""
-        },
-        style = MaterialTheme.typography.bodySmall,
-    )
-    (state as? app.channelplayer.data.UpdateState.Available)?.let { a ->
-        Button(onClick = { vm.installUpdate(a.update) }, modifier = Modifier.fillMaxWidth()) { Text("Update") }
-    }
-    OutlinedButton(onClick = { vm.checkForUpdates() }, modifier = Modifier.fillMaxWidth()) { Text("Check for updates") }
+    Text("Version and updates are in the side menu.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (devMode) {
         TextButton(onClick = { showIds = true; vm.loadChats() }) { Text("Show chat IDs") }
         TextButton(onClick = { devMode = false; vm.prefs.developerMode = false }) { Text("Hide developer tools") }

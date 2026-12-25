@@ -232,6 +232,16 @@ class PlayerConnection(context: Context) {
 
     fun pause() = withController { it.pause() }
 
+    /** Takes everything from these channels out of the queue (hidden mode). */
+    fun removeChats(chatIds: Set<Long>) = withController { c ->
+        if (chatIds.isEmpty()) return@withController
+        for (i in c.mediaItemCount - 1 downTo 0) {
+            val chat = c.getMediaItemAt(i).mediaMetadata.extras?.getLong("chatId") ?: continue
+            if (chat in chatIds) c.removeMediaItem(i)
+        }
+        if (c.mediaItemCount == 0) c.stop()
+    }
+
     fun addVideosToQueue(videos: List<VideoRow>) = withController { c -> c.addMediaItems(videos.map { it.toMediaItem() }) }
 
     /** Stops playback and empties the queue, which also removes the notification. */
@@ -337,6 +347,7 @@ class PlayerConnection(context: Context) {
                         putLong("chatId", chatId)
                         putLong("messageId", messageId)
                         putBoolean("isVideo", true)
+                        putString("fileName", fileName)
                     })
                     .build()
             )

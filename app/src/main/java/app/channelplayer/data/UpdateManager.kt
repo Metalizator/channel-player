@@ -55,6 +55,31 @@ class UpdateManager(private val context: Context, private val telegram: Telegram
         return result
     }
 
+    /** Every build posted to the updates channel, newest first, with its notes (for the changelog). */
+    suspend fun history(): List<AvailableUpdate> {
+        if (channelId == 0L) return emptyList()
+        val client = telegram.client
+        if (client.getChat(channelId) is TdlResult.Failure) client.getChats(ChatListMain(), 500)
+        val regex = Regex("#channelplayer build (\\d+)")
+        val out = ArrayList<AvailableUpdate>()
+        var from = 0L
+        repeat(5) {
+            val page = tg {
+                client.searchChatMessages(chatId = channelId, query = "", fromMessageId = from, offset = 0, limit = 50, filter = SearchMessagesFilterDocument())
+            }
+            if (page.messages.isEmpty()) return@repeat
+            for (m in page.messages) {
+                val doc = m.content as? MessageDocument ?: continue
+                val caption = doc.caption.text
+                val build = regex.find(caption)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                val notes = caption.lines().drop(1).takeWhile { !it.startsWith("#channelplayer") }.joinToString("\n").trim()
+                out += AvailableUpdate(build, notes, m.chatId, m.id)
+            }
+            from = page.messages.last().id
+        }
+        return out.distinctBy { it.build }.sortedByDescending { it.build }
+    }
+
     private suspend fun find(): AvailableUpdate? {
         val client = telegram.client
         if (client.getChat(channelId) is TdlResult.Failure) {

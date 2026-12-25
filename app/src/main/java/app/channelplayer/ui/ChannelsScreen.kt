@@ -56,7 +56,7 @@ fun ChannelsScreen(vm: MainViewModel) {
     if (byLink) AddByLinkDialog(vm) { byLink = false }
 
     if (picking) {
-        ChatPicker(vm, selected = channels.map { it.chatId }.toSet(), onDone = { picking = false })
+        ChatPicker(vm, selected = vm.allChannels.collectAsStateWithLifecycle().value.map { it.chatId }.toSet(), onDone = { picking = false })
         return
     }
 
@@ -174,7 +174,8 @@ private fun ChatPicker(vm: MainViewModel, selected: Set<Long>, onDone: () -> Uni
         if (list == null) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         } else {
-            val shown = list.filter { (!channelsOnly || it.isChannel) && it.title.contains(query.trim(), ignoreCase = true) }
+            val hidden = vm.hiddenNow.collectAsStateWithLifecycle().value
+            val shown = list.filter { it.id !in hidden && (!channelsOnly || it.isChannel) && it.title.contains(query.trim(), ignoreCase = true) }
             val pickerState = androidx.compose.foundation.lazy.rememberLazyListState()
             Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(), state = pickerState) {

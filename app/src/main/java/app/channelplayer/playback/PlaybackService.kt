@@ -69,6 +69,36 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private var statsJob: Job? = null
+    private var statsKey: String? = null
+    private var statsMs = 0L
+    private var statsCounted = false
+
+    /** Listening stats: every 10 s of playback adds to the item; 30 s in counts as one play. */
+    private fun startStatsTicker(player: ExoPlayer) {
+        val container = application.container
+        statsJob = container.scope.launch(Dispatchers.Main) {
+            while (true) {
+                kotlinx.coroutines.delay(10_000)
+                if (!player.isPlaying) continue
+                val item = player.currentMediaItem ?: continue
+                val extras = item.mediaMetadata.extras ?: continue
+                if (extras.getBoolean("external")) continue
+                if (item.mediaId != statsKey) { statsKey = item.mediaId; statsMs = 0; statsCounted = false }
+                statsMs += 10_000
+                val play = if (!statsCounted && statsMs >= 30_000) { statsCounted = true; 1 } else 0
+                val md = item.mediaMetadata
+                val id = item.mediaId
+                val chatId = extras.getLong("chatId")
+                val isVideo = extras.getBoolean("isVideo")
+                launch(Dispatchers.IO) {
+                    if (container.prefs.statsSince == 0L) container.prefs.statsSince = System.currentTimeMillis()
+                    container.db.stats().add(id, chatId, md.title?.toString().orEmpty(), md.artist?.toString().orEmpty(), isVideo, 10_000, play)
+                }
+            }
+        }
+    }
+
     /** Continues a video or long track where the user stopped last time. */
     private fun resumeSavedPosition(player: ExoPlayer, item: MediaItem) {
         val extras = item.mediaMetadata.extras ?: return
@@ -103,6 +133,7 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
+        startStatsTicker(player)
         player.addListener(object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && stopAfterCurrent) {
@@ -295,6 +326,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         positionSaver?.cancel()
+        statsJob?.cancel()
         session?.player?.let { saveVideoPosition(it.currentMediaItem, it.currentPosition, it.duration) }
         session?.run {
             player.release()

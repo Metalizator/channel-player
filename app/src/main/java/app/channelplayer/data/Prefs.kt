@@ -221,6 +221,54 @@ class Prefs(context: Context) {
         _phoneHintOff.value = now
     }
 
+    // ---------- Hidden mode ----------
+
+    private val _hiddenChats = MutableStateFlow(
+        (sp.getStringSet("hidden_chats", emptySet()) ?: emptySet()).mapNotNull { it.toLongOrNull() }.toSet()
+    )
+    /** Channels hidden while hidden mode is on. */
+    val hiddenChats: StateFlow<Set<Long>> = _hiddenChats
+
+    fun setHiddenChats(ids: Set<Long>) {
+        sp.edit().putStringSet("hidden_chats", ids.map { it.toString() }.toSet()).apply()
+        _hiddenChats.value = ids
+    }
+
+    private val _hiding = MutableStateFlow(sp.getBoolean("hiding", false))
+    /** True while hidden channels are hidden. */
+    val hiding: StateFlow<Boolean> = _hiding
+
+    fun setHiding(on: Boolean) {
+        sp.edit().putBoolean("hiding", on).apply()
+        _hiding.value = on
+    }
+
+    /** Salted hash of the hidden-mode PIN ("salt:hash"), or null when none is set. */
+    var hiddenPin: String?
+        get() = sp.getString("hidden_pin", null)
+        set(value) = sp.edit().putString("hidden_pin", value).apply()
+
+    /** Salted hash of the one-time recovery code, for accounts without a Telegram password. */
+    var hiddenRecovery: String?
+        get() = sp.getString("hidden_recovery", null)
+        set(value) = sp.edit().putString("hidden_recovery", value).apply()
+
+    // ---------- Fun ----------
+
+    private val _retro = MutableStateFlow(sp.getBoolean("retro", false))
+    /** Cassette look for the player. */
+    val retro: StateFlow<Boolean> = _retro
+
+    fun setRetro(on: Boolean) {
+        sp.edit().putBoolean("retro", on).apply()
+        _retro.value = on
+    }
+
+    /** When listening stats started counting (Unix ms), 0 before the first play. */
+    var statsSince: Long
+        get() = sp.getLong("stats_since", 0L)
+        set(value) = sp.edit().putLong("stats_since", value).apply()
+
     private val _theme = MutableStateFlow(sp.getInt("theme", 0))
     /** Which neon theme the app uses (see NeonTheme). */
     val theme: StateFlow<Int> = _theme

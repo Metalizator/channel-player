@@ -39,6 +39,7 @@ fun SelectionBar(vm: MainViewModel) {
         Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { vm.clearSelection() }) { Icon(Icons.Default.Close, "Stop selecting") }
             Text("${keys.size} selected", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (keys.size >= 2) androidx.compose.material3.TextButton(onClick = { vm.selectRange() }) { Text("Range") }
             IconButton(onClick = { vm.selectAll(kind) }) { Icon(Icons.Default.SelectAll, "Select all") }
             if (kind != "photo") IconButton(onClick = {
                 if (kind == "music") {
@@ -84,4 +85,22 @@ fun SelectionBar(vm: MainViewModel) {
             }
         }
     }
+}
+
+
+/** A thin bar while this item is being preloaded; nothing otherwise. */
+@Composable
+fun PreloadBar(vm: MainViewModel, key: String, modifier: Modifier = Modifier) {
+    val map by vm.preloadProgress.collectAsStateWithLifecycle()
+    val f = map[key.removePrefix("v:")] ?: return
+    if (f <= 0f) androidx.compose.material3.LinearProgressIndicator(modifier.fillMaxWidth().padding(top = 2.dp))
+    else androidx.compose.material3.LinearProgressIndicator(progress = { f }, modifier = modifier.fillMaxWidth().padding(top = 2.dp))
+}
+
+/** "Preloading 3 of 10" while a batch is downloading. */
+@Composable
+fun PreloadCount(vm: MainViewModel, modifier: Modifier = Modifier) {
+    val st by vm.preloadStatus.collectAsStateWithLifecycle()
+    if (!st.active) return
+    Text("Preloading ${st.done} of ${st.requested}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, modifier = modifier)
 }

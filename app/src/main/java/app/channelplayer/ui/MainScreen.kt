@@ -50,6 +50,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -164,6 +167,7 @@ fun MainScreen(vm: MainViewModel) {
     PinnedPostsDialog(vm)
     ChangeCoverDialog(vm)
     EditTagsDialog(vm)
+    AskHideDialog(vm)
     val chList by vm.channels.collectAsStateWithLifecycle()
     LaunchedEffect(tab) { vm.clearSelection() }
     val linkTab by vm.openTab.collectAsStateWithLifecycle()
@@ -204,7 +208,7 @@ fun MainScreen(vm: MainViewModel) {
         gesturesEnabled = drawer.isOpen,
         drawerContent = {
             ModalDrawerSheet(drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant) {
-                DrawerHeader()
+                DrawerHeader(vm) { face -> go(when (face) { 0 -> 0; 1 -> 3; else -> 4 }) }
                 val speed by vm.syncStatus.collectAsStateWithLifecycle()
                 DrawerItem("Sync", Icons.Default.Sync, tab == TAB_SYNC, badge = if (speed.running) formatSpeed(speed.speed) else null) { go(TAB_SYNC) }
                 DrawerItem("Music", Icons.Default.LibraryMusic, tab == 0) { go(0) }
@@ -224,7 +228,41 @@ fun MainScreen(vm: MainViewModel) {
                     scope.launch { drawer.close() }
                     activity?.let { AppLock.lockNow(it) }
                 }
+                val hiding by vm.prefs.hiding.collectAsStateWithLifecycle()
+                var askPin by remember { mutableStateOf(false) }
+                if (askPin) PinDialog(vm, "Show hidden channels", onOk = { askPin = false; vm.stopHiding() }, onClose = { askPin = false })
+                DrawerItem(
+                    if (hiding) "Show hidden channels" else "Hidden mode",
+                    if (hiding) Icons.Default.Visibility else Icons.Default.VisibilityOff, false,
+                ) {
+                    when {
+                        hiding -> askPin = true
+                        !vm.hasHiddenPin -> { vm.toast.value = "Set up hidden mode in Settings first"; go(2) }
+                        else -> { vm.startHiding(); scope.launch { drawer.close() } }
+                    }
+                }
                 DrawerItem("Exit", Icons.Default.PowerSettingsNew, false) { activity?.let { vm.exitApp(it) } }
+                Spacer(Modifier.weight(1f))
+                val upd by vm.updateState.collectAsStateWithLifecycle()
+                var showUpdate by remember { mutableStateOf(false) }
+                val available = upd as? app.channelplayer.data.UpdateState.Available
+                DrawerItem(
+                    "Check for updates", Icons.Default.SystemUpdate, false,
+                    badge = when (upd) {
+                        is app.channelplayer.data.UpdateState.Available -> "New"
+                        is app.channelplayer.data.UpdateState.Checking -> "…"
+                        is app.channelplayer.data.UpdateState.Downloading -> "↓"
+                        else -> null
+                    },
+                ) { if (available != null) showUpdate = true else vm.checkForUpdates() }
+                if (showUpdate && available != null) androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showUpdate = false },
+                    title = { Text("Version 0.1.${available.update.build} is ready") },
+                    text = { Text(available.update.notes.ifBlank { "Improvements and fixes." }) },
+                    confirmButton = { androidx.compose.material3.TextButton(onClick = { showUpdate = false; vm.installUpdate(available.update) }) { Text("Update") } },
+                    dismissButton = { androidx.compose.material3.TextButton(onClick = { showUpdate = false }) { Text("Later") } },
+                )
+                Spacer(Modifier.height(12.dp))
             }
         },
     ) {
@@ -276,8 +314,15 @@ fun MainScreen(vm: MainViewModel) {
 
 private const val TAB_SYNC = 5
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DrawerHeader() {
+private fun DrawerHeader(vm: MainViewModel, onLand: (Int) -> Unit) {
+    var taps by remember { mutableIntStateOf(0) }
+    var stats by remember { mutableStateOf(false) }
+    var changelog by remember { mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    if (stats) StatsDialog(vm) { stats = false }
+    if (changelog) ChangelogDialog(vm) { changelog = false }
     Column(
         Modifier
             .fillMaxWidth()
@@ -289,10 +334,35 @@ private fun DrawerHeader() {
             .statusBarsPadding()
             .padding(20.dp),
     ) {
-        Icon(Icons.Default.MusicNote, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurface)
+        RevolvingLogo(64.dp, onLand = onLand)
         Spacer(Modifier.height(8.dp))
-        Text("TG Media Player", style = MaterialTheme.typography.titleLarge)
-        Text("by Metalizator", style = MaterialTheme.typography.bodyMedium)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text("TG Media Player ", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "(0.1.${vm.currentBuild})",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(bottom = 2.dp).combinedClickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null,
+                    onClick = {
+                        if (++taps >= 7) {
+                            taps = 0
+                            val on = !vm.prefs.retro.value
+                            vm.prefs.setRetro(on)
+                            vm.toast.value = if (on) "📼 Retro mode on" else "Retro mode off"
+                        }
+                    },
+                    onLongClick = {
+                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        stats = true
+                    },
+                ),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("by Metalizator", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            androidx.compose.material3.TextButton(onClick = { changelog = true }) { Text("Changelog") }
+        }
     }
     Spacer(Modifier.height(8.dp))
 }
@@ -348,6 +418,7 @@ private fun LibraryScreen(vm: MainViewModel, listState: LazyListState, onGoToCha
                 if (playlist == null) ChannelDropdown(vm, channels.associate { it.chatId to it.trackCount }, total)
                 MusicFilterButton(vm)
                 TelegramWriteBar(vm)
+                PreloadCount(vm)
                 val copies by vm.phoneCopies.collectAsStateWithLifecycle()
                 val hintOff by vm.phoneHintOff.collectAsStateWithLifecycle()
                 vm.syncSettingsChanged.collectAsStateWithLifecycle().value
@@ -423,6 +494,7 @@ fun ScanProgress(ch: ChannelEntity) {
 @Composable
 fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    var selectMenu by remember { mutableStateOf(false) }
     val sel by vm.selection.collectAsStateWithLifecycle()
     val selecting = sel?.first == "music"
     val selected = selecting && t.key in sel!!.second
@@ -455,8 +527,17 @@ fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> U
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                PreloadBar(vm, t.key)
             }
             IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, "More") }
+        }
+        DropdownMenu(selectMenu, { selectMenu = false }, modifier = Modifier.align(Alignment.TopEnd)) {
+            val tag = vm.tagsByKey.collectAsStateWithLifecycle().value[t.key]
+            DropdownMenuItem(text = { Text("Just this song") }, onClick = { selectMenu = false; vm.toggleSelect("music", t.key) })
+            if (!tag?.album.isNullOrBlank()) DropdownMenuItem(text = { Text("Whole album: ${tag!!.album}") }, onClick = { selectMenu = false; vm.selectLike(t, "album") })
+            if (t.artist.isNotBlank()) DropdownMenuItem(text = { Text("Everything by ${t.artist}") }, onClick = { selectMenu = false; vm.selectLike(t, "artist") })
+            if (!tag?.genre.isNullOrBlank()) DropdownMenuItem(text = { Text("Same genre: ${tag!!.genre}") }, onClick = { selectMenu = false; vm.selectLike(t, "genre") })
+            if (!tag?.year.isNullOrBlank()) DropdownMenuItem(text = { Text("Same year: ${tag!!.year}") }, onClick = { selectMenu = false; vm.selectLike(t, "year") })
         }
         DropdownMenu(menu, { menu = false }, modifier = Modifier.align(Alignment.TopEnd)) {
             DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; vm.player.playNext(t); vm.toast.value = "Plays next" })
@@ -466,6 +547,7 @@ fun TrackItem(vm: MainViewModel, t: TrackRow, playing: Boolean, onClick: () -> U
             DropdownMenuItem(text = { Text("Add to playlist…") }, onClick = { menu = false; vm.addToPlaylistKey.value = "music" to t.key })
             DropdownMenuItem(text = { Text("Change cover…") }, onClick = { menu = false; vm.coverFor.value = MainViewModel.CoverTarget(listOf(t.key), t.artist, t.displayTitle) })
             DropdownMenuItem(text = { Text("Edit tags…") }, onClick = { menu = false; vm.editTagsFor.value = listOf(t.key) })
+            DropdownMenuItem(text = { Text("Select…") }, onClick = { menu = false; selectMenu = true })
             vm.playlist.value?.let { pl ->
                 DropdownMenuItem(text = { Text("Remove from this playlist") }, onClick = { menu = false; vm.removeFromPlaylist("music", pl, t.key) })
             }
@@ -533,6 +615,8 @@ private fun MiniPlayer(vm: MainViewModel, onOpen: () -> Unit, onFind: () -> Unit
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(now.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                now.mediaId?.let { PreloadBar(vm, it) }
+                PreloadCount(vm)
                 Text(
                     now.error ?: now.nextTitle?.let { "Next: $it" } ?: now.artist,
                     maxLines = 1,

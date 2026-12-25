@@ -43,6 +43,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val player get() = c.player
     val prefs = c.prefs
 
+    /** Channels hidden right now (empty when hidden mode is off). */
+    val hiddenNow: StateFlow<Set<Long>> = combine(c.prefs.hiding, c.prefs.hiddenChats) { on, ids -> if (on) ids else emptySet() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, if (c.prefs.hiding.value) c.prefs.hiddenChats.value else emptySet())
+
     val auth = telegram.auth
     val authError = telegram.authError
 
@@ -94,6 +98,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 else -> c.db.tracks().search(q.trim().lowercase(), ch)
             }
         }
+        .combine(hiddenNow) { list, h -> if (h.isEmpty()) list else list.filter { it.chatId !in h } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Album, genre and year for each track key, from the files' own tags (known for synced songs). */
@@ -173,6 +178,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 ?: c.db.videos().search(q.trim().lowercase(), ch)
         }
+        .combine(hiddenNow) { list, h -> if (h.isEmpty()) list else list.filter { it.chatId !in h } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val photoQuery = MutableStateFlow("")
     val photoPlaylist = MutableStateFlow<String?>(null)
@@ -187,6 +193,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ?: c.db.photos().search(q.trim().lowercase(), ch)
         }
 
+        .combine(hiddenNow) { list, h -> if (h.isEmpty()) list else list.filter { it.chatId !in h } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Rows for a playlist's keys, in playlist order. */
@@ -236,6 +243,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         .map { list -> list.associate { it.chatId to it.count } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val continueWatching = c.db.videos().continueWatching()
+        .combine(hiddenNow) { list, h -> if (h.isEmpty()) list else list.filter { it.chatId !in h } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     /** Opens the full-screen player; resumes the video if it's already the one playing. */
@@ -290,12 +298,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         set(value) { prefs.videoLeaveMode = value }
 
     /** Your channels, using the name you chose with "Show name as…" where there is one, sorted by that name. */
-    val channels = library.channelsFlow.combine(c.prefs.aliases) { list, names ->
+    val channels = combine(library.channelsFlow, c.prefs.aliases, hiddenNow) { list, names, h ->
+        list.filter { it.chatId !in h }.map { ch -> names[ch.chatId]?.let { ch.copy(title = it) } ?: ch }.sortedBy { it.title.lowercase() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Every channel, hidden ones included, for the hidden-mode settings. */
+    val allChannels = combine(library.channelsFlow, c.prefs.aliases) { list, names ->
         list.map { ch -> names[ch.chatId]?.let { ch.copy(title = it) } ?: ch }.sortedBy { it.title.lowercase() }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun channelName(ch: app.channelplayer.data.ChannelEntity): String = ch.title
-    val trackCount = library.trackCount.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    val trackCount = combine(library.trackCount, channels, hiddenNow) { n, list, h -> if (h.isEmpty()) n else list.sumOf { it.trackCount } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val scanError = library.scanError
 
     private val _chats = MutableStateFlow<List<ChatSummary>?>(null)
@@ -305,6 +319,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val cacheBytes: StateFlow<Long> = _cacheBytes
 
     val preloadStatus = c.preloader.status
+    val preloadProgress = c.preloader.progress
 
     /** One-line messages for the user, such as backup results. */
     val toast = MutableStateFlow<String?>(null)
@@ -407,7 +422,113 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { _chats.value = telegram.loadChats() }
     }
 
-    fun addChannel(chat: ChatSummary) = viewModelScope.launch { library.addChannel(chat) }
+    fun addChannel(chat: ChatSummary) = viewModelScope.launch {
+        library.addChannel(chat)
+        if (prefs.hiddenPin != null) askHide.value = chat.id to chat.title
+    }
+
+    // ---------- Hidden mode ----------
+
+    /** A channel that was just added: ask whether it should be hidden too. */
+    val askHide = MutableStateFlow<Pair<Long, String>?>(null)
+
+    private fun hash(salt: String, secret: String): String =
+        java.security.MessageDigest.getInstance("SHA-256").digest("$salt:$secret".toByteArray()).joinToString("") { "%02x".format(it) }
+
+    private fun makeHash(secret: String): String {
+        val salt = java.util.UUID.randomUUID().toString().replace("-", "")
+        return "$salt:${hash(salt, secret)}"
+    }
+
+    private fun matches(stored: String?, secret: String): Boolean {
+        val (salt, h) = stored?.split(':', limit = 2)?.takeIf { it.size == 2 } ?: return false
+        return hash(salt, secret) == h
+    }
+
+    val hasHiddenPin get() = prefs.hiddenPin != null
+    fun checkHiddenPin(pin: String) = matches(prefs.hiddenPin, pin)
+
+    /** Sets the PIN. Returns a recovery code to show once when the account has no Telegram password, else null. */
+    suspend fun setHiddenPin(pin: String): String? {
+        prefs.hiddenPin = makeHash(pin)
+        return if (hasTelegramPassword()) { prefs.hiddenRecovery = null; null } else {
+            val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            val rnd = java.security.SecureRandom()
+            val code = (1..12).map { chars[rnd.nextInt(chars.length)] }.chunked(4).joinToString("-") { it.joinToString("") }
+            prefs.hiddenRecovery = makeHash(code.replace("-", ""))
+            code
+        }
+    }
+
+    suspend fun hasTelegramPassword(): Boolean =
+        (telegram.client.getPasswordState() as? dev.g000sha256.tdl.TdlResult.Success)?.result?.hasPassword == true
+
+    /** Checks the Telegram two-step password with Telegram itself. The password isn't stored or logged. */
+    suspend fun checkTelegramPassword(password: String): Boolean =
+        telegram.client.getRecoveryEmailAddress(password) is dev.g000sha256.tdl.TdlResult.Success
+
+    fun checkRecoveryCode(code: String) = matches(prefs.hiddenRecovery, code.uppercase().filter { it.isLetterOrDigit() })
+
+    fun setHiddenChannels(ids: Set<Long>) {
+        prefs.setHiddenChats(ids)
+        if (prefs.hiding.value) applyHiding()
+    }
+
+    /** Hides the chosen channels now. */
+    fun startHiding() {
+        if (prefs.hiddenChats.value.isEmpty()) { toast.value = "Choose channels to hide in Settings first"; return }
+        prefs.setHiding(true)
+        applyHiding()
+        toast.value = "Hidden mode on"
+    }
+
+    private fun applyHiding() {
+        val ids = prefs.hiddenChats.value
+        if (channelFilter.value in ids) channelFilter.value = 0L
+        player.removeChats(ids)
+        clearSelection()
+    }
+
+    /** Shows hidden channels again, after the PIN was checked. */
+    fun stopHiding() {
+        prefs.setHiding(false)
+        toast.value = "Hidden channels are shown"
+    }
+
+    fun answerAskHide(hide: Boolean) {
+        val (id, _) = askHide.value ?: return
+        askHide.value = null
+        if (hide) setHiddenChannels(prefs.hiddenChats.value + id)
+    }
+
+    // ---------- Changelog and stats ----------
+
+    suspend fun changelog(): List<AvailableUpdate> = runCatching { c.updates.history() }.getOrDefault(emptyList())
+
+    data class Stats(
+        val since: Long, val totalMs: Long, val songsMs: Long, val videosMs: Long,
+        val topArtist: String?, val topArtistMs: Long,
+        val topSong: app.channelplayer.data.PlayStatEntity?, val topVideo: app.channelplayer.data.PlayStatEntity?,
+        val distinct: Int,
+    )
+
+    suspend fun stats(): Stats {
+        val h = hiddenNow.value
+        val all = c.db.stats().all().filter { it.chatId !in h }
+        val songs = all.filter { !it.isVideo }
+        val artist = songs.filter { it.artist.isNotBlank() && it.artist != "Unknown artist" }
+            .groupBy { it.artist }.mapValues { e -> e.value.sumOf { it.ms } }.maxByOrNull { it.value }
+        return Stats(
+            since = prefs.statsSince,
+            totalMs = all.sumOf { it.ms },
+            songsMs = songs.sumOf { it.ms },
+            videosMs = all.filter { it.isVideo }.sumOf { it.ms },
+            topArtist = artist?.key, topArtistMs = artist?.value ?: 0,
+            topSong = songs.maxByOrNull { it.plays * 1_000_000L + it.ms / 1000 }?.takeIf { it.plays > 0 },
+            topVideo = all.filter { it.isVideo }.maxByOrNull { it.plays * 1_000_000L + it.ms / 1000 }?.takeIf { it.plays > 0 },
+            distinct = all.count { it.plays > 0 },
+        )
+    }
     /** Result of looking up a channel link: the chat found, or an error to show. */
     val linkedChat = MutableStateFlow<app.channelplayer.data.LinkedChat?>(null)
     val linkError = MutableStateFlow<String?>(null)
@@ -870,6 +991,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun clearSelection() { selection.value = null }
+
+    /** Range: selects everything between the first and the last selected item, as shown on screen. */
+    fun selectRange() {
+        val (kind, set) = selection.value ?: return
+        val keys = when (kind) {
+            "music" -> tracks.value.map { it.key }
+            "video" -> videos.value.map { it.key }
+            else -> photos.value.map { it.key }
+        }
+        val idx = keys.indices.filter { keys[it] in set }
+        if (idx.size < 2) return
+        selection.value = kind to (set + keys.subList(idx.first(), idx.last() + 1))
+    }
+
+    /** Selects the shown songs with the same album, artist, genre or year as [t]. */
+    fun selectLike(t: TrackRow, by: String) {
+        val tags = tagsByKey.value
+        val v = tagValue(t, by, tags)
+        val keys = tracks.value.filter { tagValue(it, by, tags) == v }.map { it.key }.toSet()
+        selection.value = "music" to keys
+        toast.value = "Selected ${keys.size} songs"
+    }
 
     fun selectedTracks(): List<TrackRow> { val s = selection.value?.second ?: return emptyList(); return tracks.value.filter { it.key in s } }
     fun selectedVideos(): List<VideoRow> { val s = selection.value?.second ?: return emptyList(); return videos.value.filter { it.key in s } }

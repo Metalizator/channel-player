@@ -74,6 +74,9 @@ class VideoActivity : ComponentActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var rootLayout: FrameLayout
     private var cubeRunning = false
+    private var vrView: VrView? = null
+    private var vrMode = VrMode.Flat
+    private val vrPrefs by lazy { getSharedPreferences("vr_modes", Context.MODE_PRIVATE) }
     private lateinit var hud: TextView
     private lateinit var panel: View
     private lateinit var titleView: TextView
@@ -142,9 +145,12 @@ class VideoActivity : ComponentActivity() {
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
 
+        override fun onTracksChanged(tracks: androidx.media3.common.Tracks) = autoVr()
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             // Another (non-video) item started from elsewhere: nothing to show here.
             if (!isVideoKey(mediaItem?.mediaId)) finish()
+            autoVr()
             loopA = -1; loopB = -1
             countdownCancelled = false
             countdown.visibility = View.GONE
@@ -222,6 +228,7 @@ class VideoActivity : ComponentActivity() {
             c.addListener(listener)
             if (c.videoSize.width > 0) listener.onVideoSizeChanged(c.videoSize)
             listener.onIsPlayingChanged(c.isPlaying)
+            autoVr()
         }
         handler.post(ticker)
 
@@ -347,6 +354,12 @@ class VideoActivity : ComponentActivity() {
     private fun showToolsMenu(anchor: View) {
         android.widget.PopupMenu(this, anchor).apply {
             fun item(title: String, action: () -> Unit) = menu.add(title).setOnMenuItemClickListener { action(); true }
+            item("View as: ${vrMode.label}") { chooseVr() }
+            if (vrMode != VrMode.Flat) item("Look around by moving the phone: ${if (vrPrefs.getBoolean("motion", true)) "On" else "Off"}") {
+                val on = !vrPrefs.getBoolean("motion", true)
+                vrPrefs.edit().putBoolean("motion", on).apply()
+                vrView?.setMotion(on)
+            }
             item("Show in list") { connection.showInList.value = connection.state.value.mediaId; minimize() }
             item("Lock screen") { setLocked(true) }
             item("Speed: $speedLabel") { chooseSpeed() }
@@ -361,6 +374,60 @@ class VideoActivity : ComponentActivity() {
             item("Screenshot") { screenshot() }
             show()
         }
+    }
+
+    // ---------- 360° and 180° ----------
+
+    /** The saved choice for this video, else a guess from markers in the file and its name. */
+    private fun autoVr() {
+        val c = controller ?: return
+        val id = c.currentMediaItem?.mediaId ?: return
+        val saved = vrPrefs.getString(id, null)?.let { n -> VrMode.entries.firstOrNull { it.name == n } }
+        val mode = saved ?: run {
+            val fmt = c.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO }?.takeIf { it.length > 0 }?.getTrackFormat(0)
+            val name = (c.mediaMetadata.extras?.getString("fileName").orEmpty() + " " + c.mediaMetadata.title)
+            VrMode.guess(name, fmt?.width ?: 0, fmt?.height ?: 0, fmt?.stereoMode ?: -1, fmt?.projectionData != null)
+        }
+        if (mode != vrMode) applyVr(mode)
+    }
+
+    private fun chooseVr() {
+        val modes = VrMode.entries
+        android.app.AlertDialog.Builder(this)
+            .setTitle("View as")
+            .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), modes.indexOf(vrMode)) { d, i ->
+                val id = controller?.currentMediaItem?.mediaId
+                if (id != null) vrPrefs.edit().putString(id, modes[i].name).apply()
+                applyVr(modes[i])
+                d.dismiss()
+            }
+            .show()
+    }
+
+    private fun applyVr(mode: VrMode) {
+        val c = controller ?: return
+        vrMode = mode
+        val existing = vrView
+        if (mode == VrMode.Flat) {
+            if (existing != null) {
+                existing.releaseSurface()
+                rootLayout.removeView(existing)
+                vrView = null
+                playerView.player = c
+            }
+            return
+        }
+        if (existing != null) { existing.mode = mode; return }
+        playerView.player = null
+        val v = VrView(this, onSurface = { s -> if (s != null) c.setVideoSurface(s) else c.clearVideoSurface() }, onTap = {
+            if (controlsVisible) hideControls() else showControls()
+        })
+        v.mode = mode
+        v.setMotion(vrPrefs.getBoolean("motion", true))
+        rootLayout.addView(v, 1, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        v.onResume()
+        vrView = v
+        flash(mode.label + "\nDrag to look around")
     }
 
     // ---------- Back to where I was ----------
@@ -928,7 +995,18 @@ class VideoActivity : ComponentActivity() {
         if (controller != null) connection.setVideoEnabled(true)
     }
 
+    override fun onPause() {
+        vrView?.onPause()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        vrView?.onResume()
+    }
+
     override fun onDestroy() {
+        vrView?.releaseSurface()
         handler.removeCallbacksAndMessages(null)
         controller?.removeListener(listener)
         playerView.player = null
